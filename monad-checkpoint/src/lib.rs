@@ -394,7 +394,16 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
         .into()
     }
     fn protect(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> bool {
-        match self.admit(tip, body, round, tc) {
+        let decision = self.admit(tip, body, round, tc);
+        if tracing::enabled!(target: "collision_stream", tracing::Level::DEBUG) {
+            let seal = body.checkpoint().and_then(|raw| control::split(raw).ok())
+                .and_then(|(normal, _)| alloy_rlp::decode_exact::<Record>(normal).ok()).and_then(|r| r.seal);
+            if let Some(seal) = seal {
+                tracing::debug!(target: "collision_stream", event="protect", round=round.0, id=%tip.block_header.get_id().0,
+                    last=%seal.last.0, count=seal.count, accepted=decision.is_ok(), reason=?decision.as_ref().err());
+            }
+        }
+        match decision {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("checkpoint rejected: {e:#}");

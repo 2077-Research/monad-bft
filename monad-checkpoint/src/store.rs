@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Durable custody of original blocks, addressed by their native header hash.
 use crate::Block;
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use monad_types::BlockId;
 use std::{
     fs::{self, File, OpenOptions},
@@ -25,7 +25,7 @@ impl Store {
     }
 
     pub fn read(&self, id: BlockId) -> Result<Block> {
-        let block: Block = alloy_rlp::decode_exact(fs::read(self.path(id))?)?;
+        let block: Block = alloy_rlp::decode_exact(fs::read(self.path(id)).with_context(|| format!("source {}", id.0))?)?;
         ensure!(
             block.get_id() == id && block.body().get_id() == block.get_body_id(),
             "corrupt source block"
@@ -75,6 +75,7 @@ impl Repair {
         ensure!(!peers.is_empty(), "empty repair roster");
         let (requests, queue) = std::sync::mpsc::sync_channel(64);
         let sink = store.clone();
+        let hold = std::env::var_os("MONAD_TEST_WITHHOLD_SECOND").map(PathBuf::from);
         std::thread::Builder::new()
             .name("block-repair".into())
             .spawn(move || {
@@ -84,9 +85,12 @@ impl Repair {
                     }
                     for &peer in &peers {
                         if let Ok(block) = crate::network::fetch_block(peer, id) {
+                            if block.get_seq_num().0 == 2 && hold.as_ref().is_some_and(|p| p.exists()) {
+                                break;
+                            }
                             match sink.retain(&block) {
                                 Ok(()) => {
-                                    tracing::debug!(?id, "repaired source block");
+                                    tracing::debug!(target: "collision_stream", event="repaired", height=block.get_seq_num().0, id=%id.0, %peer);
                                     break;
                                 }
                                 Err(error) => {

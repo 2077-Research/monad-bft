@@ -587,6 +587,7 @@ where
                 if let (Some(stream), RouterTarget::Raptorcast { round, .. }) =
                     (&self.block_stream, &target)
                 {
+                    tracing::debug!(target: "collision_stream", event="publish", round=round.0);
                     if stream
                         .try_send((epoch, *round, outbound_message.clone()))
                         .is_err()

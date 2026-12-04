@@ -225,9 +225,12 @@ fn main() -> Result<()> {
                 let source = if let Some(seal) = r.seal {
                     ensure!(!recovery && r.batch.is_none());
                     let peer = std::env::var("MONAD_STREAM_BLOCK_PEER")?.parse()?;
-                    Some(seal.resolve(applied, &primary, |id| {
+                    let verified = seal.resolve(applied, &primary, |id| {
                         monad_checkpoint::network::fetch_block(peer, id)
-                    })?)
+                    })?;
+                    writeln!(out, "COMPACT {} {} {} {} {} {} {}", outer.get_seq_num().0, applied.0+1, applied.0+seal.count,
+                        hex::encode(seal.parent.0.0), hex::encode(seal.last.0.0), normal.len(), verified.blocks.len())?;
+                    Some(verified)
                 } else {
                     r.batch
                 };

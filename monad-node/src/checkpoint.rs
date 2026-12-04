@@ -30,6 +30,7 @@ pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repa
     let wan = PathBuf::from(std::env::var_os("MONAD_STREAM_WAN").context("stream WAN roster")?);
     let store = monad_checkpoint::store::Store::open(&dir.join("blocks"))?;
     let sink = store.clone();
+    let withhold = std::env::var_os("MONAD_TEST_WITHHOLD_SECOND").is_some();
     monad_raptorcast::stream::receive::<SecpSignature>(
         bind,
         Path::new(&primary),
@@ -46,9 +47,13 @@ pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repa
                 return;
             };
             if let Some(block) = proposal.streamed_block(&author.pubkey()) {
+                if withhold && block.get_seq_num().0 == 2 {
+                    tracing::debug!(target: "collision_stream", event="withheld", height=2, id=%block.get_id().0);
+                    return;
+                }
                 match sink.retain(&block) {
                     Ok(()) => {
-                        tracing::debug!(height=block.get_seq_num().0, id=?block.get_id(), "retained streamed block")
+                        tracing::debug!(target: "collision_stream", event="streamed", height=block.get_seq_num().0, round=block.get_block_round().0, id=%block.get_id().0)
                     }
                     Err(error) => tracing::error!(%error, "cannot retain streamed block"),
                 }

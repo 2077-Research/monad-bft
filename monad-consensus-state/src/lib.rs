@@ -1231,6 +1231,7 @@ where
         }
         .sign(self.keypair);
 
+        tracing::debug!(target: "collision_stream", event="signed_vote", round=round.0, id=%vote.id.0);
         self.metrics.consensus_events.created_vote.inc();
 
         let get_leader = |round: Round| {
