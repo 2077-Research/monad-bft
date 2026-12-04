@@ -9,10 +9,15 @@ name = "monad-node"
 bench = false
 
 [features]
+consensus-reference = ["dep:monad-eth-ledger", "dep:monad-eth-testutil", "dep:alloy-primitives", "dep:monad-tfm"]
 default = ["jemallocator"]
 jemallocator = ["tikv-jemallocator", "monad-pprof/jemallocator"]
 
 [dependencies]
+monad-tfm = { workspace = true, optional = true }
+monad-eth-ledger = { workspace = true, optional = true }
+monad-eth-testutil = { workspace = true, optional = true }
+alloy-primitives = { workspace = true, optional = true }
 anyhow = "1"
 monad-block-persist = { workspace = true }
 monad-checkpoint = { path = "../monad-checkpoint" }

@@ -96,6 +96,8 @@ use self::{
 };
 
 mod checkpoint;
+#[cfg(feature = "consensus-reference")]
+mod reference;
 mod cli;
 mod error;
 mod metrics;
@@ -118,6 +120,11 @@ const WALTRACE_CHANNEL_CAPACITY: usize = 1024;
 const TRIEDB_STORAGE_METRICS_INTERVAL: Duration = Duration::from_secs(30);
 
 fn main() {
+    #[cfg(feature = "consensus-reference")]
+    if std::env::args().nth(1).as_deref() == Some("--reference-sends") {
+        reference::sends();
+        return;
+    }
     let mut cmd = Cli::command();
 
     let node_state = NodeState::setup(&mut cmd).unwrap_or_else(|e| cmd.error(e.kind(), e).exit());
@@ -157,6 +164,14 @@ fn main() {
         });
     }
 
+    #[cfg(feature = "consensus-reference")]
+    if std::env::var_os("MONADBFT_REFERENCE_LISTEN").is_some() {
+        if let Err(e) = runtime.block_on(reference::run(node_state)) {
+            eprintln!("consensus reference: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(e) = runtime.block_on(run(node_state)) {
         tracing::error!("monad consensus node crashed: {:?}", e);
     }
