@@ -22,24 +22,45 @@ pub(super) struct Pool {
 }
 
 impl Pool {
-    pub(super) fn insert(&mut self, sender: EthAddress, tx: TxEnvelope) -> Result<()> {
+    pub(super) fn insert(&mut self, head: Head, sender: EthAddress, tx: TxEnvelope) -> Result<()> {
         let key = (sender, tx.nonce());
-        if let Some(previous) = self.by_nonce.get(&key) {
+        let previous = self.by_nonce.get(&key);
+        if let Some(previous) = previous {
+            if previous.tx_hash() == tx.tx_hash() {
+                return Ok(());
+            }
             ensure!(
-                previous.tx_hash() == tx.tx_hash(),
+                self.rejected
+                    .as_ref()
+                    .is_some_and(|(parent, _, rejected)| *parent == head
+                        && rejected.contains(&previous.tx_hash().0)),
                 "conflicting recovery sender and nonce"
             );
-            return Ok(());
         }
+        let replaced = previous.map_or(0, Encodable::length);
         let (count, bytes) =
             monad_eth_txpool::TrackedTxLimitsConfig::default_transaction_capacity();
         ensure!(
-            self.by_nonce.len() < count && self.bytes.saturating_add(tx.length()) as u64 <= bytes,
+            (previous.is_some() || self.by_nonce.len() < count)
+                && (self.bytes - replaced).saturating_add(tx.length()) as u64 <= bytes,
             "recovery queue full"
         );
-        self.bytes += tx.length();
+        if let (Some(old), Some((_, _, excluded))) = (previous, &mut self.rejected) {
+            excluded.remove(&old.tx_hash().0);
+        }
+        self.bytes = self.bytes - replaced + tx.length();
         self.by_nonce.insert(key, tx);
         Ok(())
+    }
+
+    pub(super) fn discard_spent(&mut self, nonces: &BTreeMap<EthAddress, u64>) {
+        self.by_nonce.retain(|(address, nonce), tx| {
+            let spent = nonces.get(address).is_some_and(|next| nonce < next);
+            if spent {
+                self.bytes -= tx.length();
+            }
+            !spent
+        });
     }
 
     pub(super) fn senders(&self) -> Vec<EthAddress> {

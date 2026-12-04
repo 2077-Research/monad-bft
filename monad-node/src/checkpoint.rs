@@ -241,14 +241,15 @@ impl Replay for NativeReplay {
                     reply,
                 })
                 .ok()?;
+            let nonces = outcome.recv().ok()??;
+            if head == e.finalized {
+                e.pending.discard_spent(&nonces);
+            }
             let limits = e
                 .config
                 .get_chain_revision(header.block_round)
                 .chain_params();
-            if let Some(body) =
-                e.pending
-                    .proposal(head, header, &e.config, limits, outcome.recv().ok()??)
-            {
+            if let Some(body) = e.pending.proposal(head, header, &e.config, limits, nonces) {
                 return Some(body);
             }
         }
@@ -654,7 +655,7 @@ pub fn open(
                     revision.execution_chain_params(),
                 )
                 .map_err(|err| anyhow::anyhow!("invalid recovery transaction: {err:?}"))?;
-                e.pending.insert(sender, tx)?;
+                e.pending.insert(head, sender, tx)?;
                 Ok(())
             },
         )?;
