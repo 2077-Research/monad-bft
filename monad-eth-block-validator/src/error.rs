@@ -80,6 +80,7 @@ impl From<HeaderError> for EthBlockValidationError {
 
 #[derive(Debug)]
 pub enum PayloadError {
+    UnexpectedCheckpointTransactions,
     NonEmptyOmmers(Vec<Ommer>),
     NonEmptyWithdrawals(Vec<Withdrawal>),
     ExceededNumTxnLimit { num_txs: usize },

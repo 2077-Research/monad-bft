@@ -163,6 +163,9 @@ where
 
         match Self::validate_block_body(&header, &body, chain_config) {
             Ok((system_txns, validated_txns, nonce_usages, txn_fees)) => {
+                if self.0.is_some() && !validated_txns.is_empty() {
+                    return Err(PayloadError::UnexpectedCheckpointTransactions.into());
+                }
                 let block = ConsensusFullBlock::new(header, body).expect("verified block body id");
 
                 Ok(EthValidatedBlock {

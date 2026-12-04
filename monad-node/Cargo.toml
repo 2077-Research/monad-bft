@@ -13,6 +13,10 @@ default = ["jemallocator"]
 jemallocator = ["tikv-jemallocator", "monad-pprof/jemallocator"]
 
 [dependencies]
+anyhow = "1"
+monad-block-persist = { workspace = true }
+monad-checkpoint = { path = "../monad-checkpoint" }
+monad-eth-types = { workspace = true }
 monad-bls = { workspace = true }
 monad-chain-config = { workspace = true }
 monad-consensus-state = { workspace = true }
@@ -77,7 +81,6 @@ optional = true
 monad-version = { workspace = true }
 
 [dev-dependencies]
-monad-block-persist = { workspace = true }
 
 alloy-consensus = { workspace = true }
 inotify = { workspace = true }

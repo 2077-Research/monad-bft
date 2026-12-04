@@ -95,6 +95,7 @@ use self::{
     state::NodeState,
 };
 
+mod checkpoint;
 mod cli;
 mod error;
 mod metrics;
@@ -385,7 +386,13 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
     let builder = MonadStateBuilder {
         validator_set_factory: ValidatorSetFactory::default(),
         leader_election,
-        block_validator: EthBlockValidator::default(),
+        block_validator: match std::env::var_os("MONAD_CHECKPOINT_DIR") {
+            Some(dir) => EthBlockValidator::with_checkpoints(
+                checkpoint::open(std::path::Path::new(&dir))
+                    .map_err(|err| tracing::error!("checkpoint startup: {err:#}"))?,
+            ),
+            None => EthBlockValidator::default(),
+        },
         block_policy: create_block_policy(),
         state_read,
         key: node_state.secp256k1_identity,
