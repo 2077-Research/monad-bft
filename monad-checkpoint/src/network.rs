@@ -192,17 +192,31 @@ pub fn fetch_proof(peer: SocketAddr, head: Head) -> Result<Option<Batch>> {
     get_frame(&mut stream)
 }
 
-/// Accept one signed simple send for the named recovered predecessor.
+fn recovery_size(input: &mut impl Read, limit: usize) -> Result<usize> {
+    let mut short = [0; 2];
+    input.read_exact(&mut short)?;
+    let mut size = usize::from(u16::from_be_bytes(short));
+    // Zero never encoded a valid transaction. Keep existing small clients compatible.
+    if size == 0 {
+        let mut extended = [0; 4];
+        input.read_exact(&mut extended)?;
+        size = u32::from_be_bytes(extended) as usize;
+    }
+    ensure!(size > 0 && size <= limit, "invalid recovery envelope length");
+    Ok(size)
+}
+
+/// Accept a signed EIP-2718 transaction for the named recovered predecessor.
 pub fn recovery_ingress(
     addr: SocketAddr,
+    max_size: usize,
     mut accept: impl FnMut([u8; 32], &[u8]) -> Result<()> + Send + 'static,
 ) -> Result<()> {
     serve(addr, "recovery-ingress", move |stream| {
         let mut parent = [0; 32];
         stream.read_exact(&mut parent)?;
-        let mut size = [0; 2];
-        stream.read_exact(&mut size)?;
-        let mut raw = vec![0; u16::from_be_bytes(size) as usize];
+        let size = recovery_size(stream, max_size)?;
+        let mut raw = vec![0; size];
         stream.read_exact(&mut raw)?;
         accept(parent, &raw)?;
         stream.write_all(&[1])?;
@@ -233,4 +247,18 @@ pub fn fetch_block(addr: SocketAddr, id: BlockId) -> Result<crate::Block> {
         "invalid repaired block"
     );
     Ok(block)
+}
+
+#[cfg(test)]
+mod recovery_frame_tests {
+    use super::recovery_size;
+
+    #[test]
+    fn accepts_native_calldata_sizes_and_rejects_oversized_frames() {
+        assert_eq!(recovery_size(&mut &[0xff, 0xff][..], 70_000).unwrap(), 65_535);
+        let extended = [0, 0, 0, 1, 0, 0];
+        assert_eq!(recovery_size(&mut &extended[..], 70_000).unwrap(), 65_536);
+        assert!(recovery_size(&mut &extended[..], 65_535).is_err());
+        assert!(recovery_size(&mut &[0, 0, 0][..], 70_000).is_err());
+    }
 }

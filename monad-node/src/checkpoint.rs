@@ -541,34 +541,49 @@ pub fn open(
         );
         let target = replica.clone();
         let state = replay.clone();
-        monad_checkpoint::network::recovery_ingress(bind.parse()?, move |parent, raw| {
-            use alloy_eips::eip2718::Decodable2718;
-            let applied = target
-                .control
-                .as_ref()
-                .and_then(|v| v.recovered_head())
-                .context("WAN has not taken over")?;
-            ensure!(applied[8..] == parent, "wrong recovery predecessor");
-            let tx = alloy_consensus::TxEnvelope::decode_2718_exact(raw)?;
-            let sender = tx.recover_signer()?.0 .0;
-            let mut e = state.0.lock().unwrap();
-            let head = e.finalized;
-            ensure!(
-                monad_checkpoint::boundary(head) == applied,
-                "recovery state is not installed"
-            );
-            let limits = chain.get_chain_revision(e.round).chain_params();
-            let revision = chain.get_execution_chain_revision(e.timestamp);
-            monad_eth_block_policy::validation::static_validate_transaction(
-                &tx,
-                chain.chain_id(),
-                limits,
-                revision.execution_chain_params(),
-            )
-            .map_err(|err| anyhow::anyhow!("invalid recovery transaction: {err:?}"))?;
-            e.pending.insert(sender, tx)?;
-            Ok(())
-        })?;
+        let max_size = monad_eth_txpool::max_eip2718_encoded_length(
+            monad_chain_config::execution_revision::MonadExecutionRevision::LATEST
+                .execution_chain_params(),
+        );
+        monad_checkpoint::network::recovery_ingress(
+            bind.parse()?,
+            max_size,
+            move |parent, raw| {
+                use alloy_eips::eip2718::Decodable2718;
+                let applied = target
+                    .control
+                    .as_ref()
+                    .and_then(|v| v.recovered_head())
+                    .context("WAN has not taken over")?;
+                ensure!(applied[8..] == parent, "wrong recovery predecessor");
+                let tx = alloy_consensus::TxEnvelope::decode_2718_exact(raw)?;
+                let sender = tx.recover_signer()?.0 .0;
+                let mut e = state.0.lock().unwrap();
+                let head = e.finalized;
+                ensure!(
+                    monad_checkpoint::boundary(head) == applied,
+                    "recovery state is not installed"
+                );
+                let limits = chain.get_chain_revision(e.round).chain_params();
+                let revision = chain.get_execution_chain_revision(e.timestamp);
+                ensure!(
+                    raw.len()
+                        <= monad_eth_txpool::max_eip2718_encoded_length(
+                            revision.execution_chain_params()
+                        ),
+                    "oversized recovery transaction"
+                );
+                monad_eth_block_policy::validation::static_validate_transaction(
+                    &tx,
+                    chain.chain_id(),
+                    limits,
+                    revision.execution_chain_params(),
+                )
+                .map_err(|err| anyhow::anyhow!("invalid recovery transaction: {err:?}"))?;
+                e.pending.insert(sender, tx)?;
+                Ok(())
+            },
+        )?;
     }
     if let Ok(bind) = std::env::var("MONAD_CHECKPOINT_LISTEN") {
         let target = replica.clone();
