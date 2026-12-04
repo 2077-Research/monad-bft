@@ -60,17 +60,80 @@ impl<CST: CertificateSignature> RoundSignature<CST> {
 
 /// Contents of a proposal that are part of the Monad protocol
 /// but not in the core bft consensus protocol
-#[derive(Debug, Clone, PartialEq, Eq, RlpEncodableWrapper, RlpDecodableWrapper, Serialize)]
-pub struct ConsensusBlockBody<EPT>(Arc<ConsensusBlockBodyInner<EPT>>)
-where
-    EPT: ExecutionProtocol;
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsensusBlockBody<EPT: ExecutionProtocol> {
+    #[serde(flatten)]
+    inner: Arc<ConsensusBlockBodyInner<EPT>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<bytes::Bytes>,
+}
+
+// The optional trailing field preserves the native encoding and ID of ordinary bodies.
+#[derive(RlpDecodable)]
+#[rlp(trailing)]
+struct WireBody<T: alloy_rlp::Decodable> {
+    execution_body: T,
+    checkpoint: Option<bytes::Bytes>,
+}
+
+impl<EPT: ExecutionProtocol> alloy_rlp::Decodable for ConsensusBlockBody<EPT> {
+    fn decode(buf: &mut &[u8]) -> alloy_rlp::Result<Self> {
+        let wire = WireBody::<EPT::Body>::decode(buf)?;
+        Ok(Self {
+            inner: Arc::new(ConsensusBlockBodyInner {
+                execution_body: wire.execution_body,
+            }),
+            checkpoint: wire.checkpoint,
+        })
+    }
+}
+
+impl<EPT: ExecutionProtocol> alloy_rlp::Encodable for ConsensusBlockBody<EPT> {
+    fn encode(&self, out: &mut dyn bytes::BufMut) {
+        let len = self.inner.execution_body.length()
+            + self
+                .checkpoint
+                .as_ref()
+                .map_or(0, alloy_rlp::Encodable::length);
+        alloy_rlp::Header {
+            list: true,
+            payload_length: len,
+        }
+        .encode(out);
+        self.inner.execution_body.encode(out);
+        if let Some(checkpoint) = &self.checkpoint {
+            checkpoint.encode(out);
+        }
+    }
+
+    fn length(&self) -> usize {
+        let len = self.inner.execution_body.length()
+            + self
+                .checkpoint
+                .as_ref()
+                .map_or(0, alloy_rlp::Encodable::length);
+        alloy_rlp::length_of_length(len) + len
+    }
+}
 
 impl<EPT> ConsensusBlockBody<EPT>
 where
     EPT: ExecutionProtocol,
 {
     pub fn new(body: ConsensusBlockBodyInner<EPT>) -> Self {
-        Self(body.into())
+        Self {
+            inner: body.into(),
+            checkpoint: None,
+        }
+    }
+
+    pub fn with_checkpoint(mut self, checkpoint: bytes::Bytes) -> Self {
+        self.checkpoint = Some(checkpoint);
+        self
+    }
+
+    pub fn checkpoint(&self) -> Option<&[u8]> {
+        self.checkpoint.as_deref()
     }
 
     pub fn get_id(&self) -> ConsensusBlockBodyId {
@@ -86,7 +149,7 @@ where
     type Target = ConsensusBlockBodyInner<EPT>;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.inner
     }
 }
 

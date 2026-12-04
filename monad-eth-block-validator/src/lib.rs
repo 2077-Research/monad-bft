@@ -15,7 +15,7 @@
 
 use std::{
     collections::{btree_map::Entry as BTreeMapEntry, VecDeque},
-    marker::PhantomData,
+    sync::Arc,
 };
 
 use alloy_consensus::{
@@ -35,7 +35,7 @@ use monad_chain_config::{
 };
 use monad_consensus_types::{
     block::{BlockPolicy, ConsensusBlockHeader, ConsensusFullBlock, TxnFee, TxnFees},
-    block_validator::BlockValidator,
+    block_validator::{BlockValidator, CheckpointPolicy},
     metrics::Metrics,
     payload::ConsensusBlockBody,
 };
@@ -67,7 +67,9 @@ type ValidatedTxns = Vec<ValidatedTx>;
 
 /// Validates transactions as valid Ethereum transactions and also validates that
 /// the list of transactions will create a valid Ethereum block
-pub struct EthBlockValidator<ST, SCT>(PhantomData<(ST, SCT)>)
+pub struct EthBlockValidator<ST, SCT>(
+    Option<Arc<dyn CheckpointPolicy<ST, SCT, EthExecutionProtocol>>>,
+)
 where
     ST: CertificateSignatureRecoverable,
     SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>;
@@ -78,7 +80,19 @@ where
     SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>,
 {
     fn default() -> Self {
-        Self(PhantomData)
+        Self(None)
+    }
+}
+
+impl<ST, SCT> EthBlockValidator<ST, SCT>
+where
+    ST: CertificateSignatureRecoverable,
+    SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>,
+{
+    pub fn with_checkpoints(
+        policy: Arc<dyn CheckpointPolicy<ST, SCT, EthExecutionProtocol>>,
+    ) -> Self {
+        Self(Some(policy))
     }
 }
 
@@ -95,6 +109,9 @@ where
     CRT: ChainRevision,
 {
     type BlockValidationError = EthBlockValidationError;
+    fn checkpoints(&self) -> Option<&dyn CheckpointPolicy<ST, SCT, EthExecutionProtocol>> {
+        self.0.as_deref()
+    }
 
     #[tracing::instrument(
         level = "debug",

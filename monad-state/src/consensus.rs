@@ -400,6 +400,12 @@ where
                 let block_body = ConsensusBlockBody::new(ConsensusBlockBodyInner {
                     execution_body: proposed_execution_inputs.body,
                 });
+                let block_body = match consensus.block_validator.checkpoints() {
+                    Some(policy) => {
+                        block_body.with_checkpoint(policy.propose(high_qc.get_block_id()))
+                    }
+                    None => block_body,
+                };
                 let block_header = ConsensusBlockHeader::new(
                     *consensus.nodeid,
                     epoch,

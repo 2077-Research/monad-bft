@@ -440,6 +440,15 @@ where
             next_leader = ?lookup_leader(timeout_round + Round(1)),
             "local timeout"
         );
+        if let (Some(policy), Some(tip)) = (
+            self.block_validator.checkpoints(),
+            self.consensus.safety.maybe_high_tip(),
+        ) {
+            if !policy.retained(tip, timeout_round) {
+                warn!("refusing to endorse a timeout tip without its retained checkpoint");
+                return cmds;
+            }
+        }
         cmds.extend(
             self.consensus
                 .pacemaker
@@ -576,6 +585,10 @@ where
         header: ConsensusBlockHeader<ST, SCT, EPT>,
         body: ConsensusBlockBody<EPT>,
     ) -> Option<BPT::ValidatedBlock> {
+        if body.checkpoint().is_some() != self.block_validator.checkpoints().is_some() {
+            warn!("proposal payload does not match committee role");
+            return None;
+        }
         if let Some(validated) = self
             .consensus
             .pending_block_tree
@@ -1692,7 +1705,7 @@ where
 
         debug!(?proposal_round, block_id = ?tip.block_header.get_id(), "try vote");
 
-        let last_round_tc_tip = last_round_tc.and_then(|tc| match tc.high_extend {
+        let last_round_tc_tip = last_round_tc.as_ref().and_then(|tc| match &tc.high_extend {
             HighExtend::Qc(_) => None,
             HighExtend::Tip(tc_tip) => Some(tc_tip.block_header.get_id()),
         });
@@ -1705,6 +1718,19 @@ where
             // we've already voted or timed out this round
             // or, we've already NE'd a different TC
             return cmds;
+        }
+        if let Some(policy) = self.block_validator.checkpoints() {
+            let Some(block) = self
+                .consensus
+                .pending_block_tree
+                .get_block(&tip.block_header.get_id())
+            else {
+                return cmds;
+            };
+            if !policy.protect(&tip, block.body(), proposal_round, last_round_tc.as_ref()) {
+                warn!("WAN checkpoint did not pass custody and replay");
+                return cmds;
+            }
         }
         self.consensus
             .safety

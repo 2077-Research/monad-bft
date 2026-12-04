@@ -36,6 +36,28 @@ use crate::{
     payload::ConsensusBlockBody,
 };
 
+/// The opt-in WAN validator supplies native proposal contents and retains the exact tip before a vote.
+pub trait CheckpointPolicy<ST, SCT, EPT>: Send + Sync
+where
+    ST: CertificateSignatureRecoverable,
+    SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>,
+    EPT: ExecutionProtocol,
+{
+    fn propose(&self, parent: monad_types::BlockId) -> bytes::Bytes;
+    fn protect(
+        &self,
+        tip: &crate::tip::ConsensusTip<ST, SCT, EPT>,
+        body: &ConsensusBlockBody<EPT>,
+        round: monad_types::Round,
+        justification: Option<&crate::timeout::TimeoutCertificate<ST, SCT, EPT>>,
+    ) -> bool;
+    fn retained(
+        &self,
+        tip: &crate::tip::ConsensusTip<ST, SCT, EPT>,
+        round: monad_types::Round,
+    ) -> bool;
+}
+
 #[auto_impl(Box)]
 pub trait BlockValidator<ST, SCT, EPT, BPT, ESRT, CCT, CRT>
 where
@@ -48,6 +70,10 @@ where
     CRT: ChainRevision,
 {
     type BlockValidationError: Debug;
+
+    fn checkpoints(&self) -> Option<&dyn CheckpointPolicy<ST, SCT, EPT>> {
+        None
+    }
 
     // TODO it would be less jank if the BLS pubkey was included in the block payload.
     //
