@@ -21,3 +21,7 @@ monad-secp.workspace = true
 monad-types.workspace = true
 monad-validator.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+alloy-primitives.workspace = true
+tempfile.workspace = true

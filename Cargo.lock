@@ -4849,6 +4849,7 @@ name = "monad-checkpoint"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus",
+ "alloy-primitives",
  "alloy-rlp",
  "anyhow",
  "blst",
@@ -4864,6 +4865,7 @@ dependencies = [
  "monad-secp",
  "monad-types",
  "monad-validator",
+ "tempfile",
  "tracing",
 ]
 
