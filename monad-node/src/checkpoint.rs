@@ -25,6 +25,10 @@ struct Execution {
     ledger: Ledger,
     ids: BTreeMap<u64, monad_types::BlockId>,
     verify: mpsc::SyncSender<Verify>,
+    headers: PathBuf,
+    recovery_enabled: bool,
+    finalized: Head,
+    results: BTreeMap<Head, EthHeader>,
 }
 struct NativeReplay(Mutex<Execution>);
 impl Replay for NativeReplay {
@@ -51,7 +55,9 @@ impl Replay for NativeReplay {
         }
         if new_tip.0 > prior {
             e.ledger.update_proposed_head(&last.get_id())?;
-            e.ledger.update_finalized_head(&last.get_id())?;
+            if !e.recovery_enabled {
+                e.ledger.update_finalized_head(&last.get_id())?;
+            }
             for b in blocks {
                 e.ids.insert(b.get_seq_num().0, b.get_id());
             }
@@ -59,23 +65,85 @@ impl Replay for NativeReplay {
         let expected = blocks
             .iter()
             .flat_map(|b| b.header().delayed_execution_results.iter().cloned())
+            .map(|h| (e.ids.get(&h.0.number).copied(), h))
             .collect();
         let (reply, outcome) = mpsc::sync_channel(1);
         e.verify
             .send(Verify {
                 tip: new_tip,
+                proposal: e.recovery_enabled.then_some(last.get_id()),
+                wait: false,
                 expected,
                 reply,
             })
             .map_err(|_| anyhow::anyhow!("execution verifier stopped"))?;
-        outcome.recv().context("missing execution response")?
+        outcome.recv().context("missing execution response")??;
+        Ok(())
+    }
+    fn successor(
+        &self,
+        parent: Head,
+        header: &monad_checkpoint::Header,
+        body: &monad_checkpoint::Body,
+    ) -> Result<Head> {
+        let mut e = self.0.lock().unwrap();
+        let (head, raw) = monad_checkpoint::recovery_header(parent, header)?;
+        if e.results.contains_key(&head) {
+            return Ok(head);
+        }
+        ensure!(
+            e.recovery_enabled
+                && (e.ids.get(&parent.0) == Some(&parent.1) || e.results.contains_key(&parent)),
+            "missing recovered application predecessor"
+        );
+        let path = e.headers.join(hex::encode(head.1 .0 .0));
+        let tmp = path.with_extension("writing");
+        fs::write(&tmp, &raw)?;
+        fs::rename(tmp, path)?;
+        e.ledger.write_bft_body(body)?;
+        e.ledger.update_proposed_head(&head.1)?;
+        let (reply, outcome) = mpsc::sync_channel(1);
+        e.verify
+            .send(Verify {
+                tip: SeqNum(head.0),
+                proposal: Some(head.1),
+                wait: true,
+                expected: vec![],
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("execution verifier stopped"))?;
+        let result = outcome.recv()??;
+        ensure!(
+            result.0.number == head.0
+                && result.0.transactions_root.0 == header.execution_inputs.transactions_root,
+            "recovery result does not match the proposed transactions"
+        );
+        e.results.insert(head, result);
+        Ok(head)
+    }
+    fn finalized(&self, head: Head) -> Result<()> {
+        let mut e = self.0.lock().unwrap();
+        if head.0 > e.finalized.0 {
+            ensure!(
+                e.ids.get(&head.0) == Some(&head.1) || e.results.contains_key(&head),
+                "unknown finalized application"
+            );
+            e.ledger.update_finalized_head(&head.1)?;
+            e.finalized = head;
+        }
+        Ok(())
+    }
+    fn result(&self, head: Head) -> Option<EthHeader> {
+        self.0.lock().unwrap().results.get(&head).cloned()
     }
 }
 
 struct Verify {
     tip: SeqNum,
-    expected: Vec<EthHeader>,
-    reply: mpsc::SyncSender<Result<()>>,
+    proposal: Option<monad_types::BlockId>,
+    wait: bool,
+    expected: Vec<(Option<monad_types::BlockId>, EthHeader)>,
+    reply: mpsc::SyncSender<Result<EthHeader>>,
 }
 
 // The native TrieDB library permits exactly one AsyncIO instance on a thread.
@@ -110,25 +178,42 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<V
             }
             for Verify {
                 tip,
+                proposal,
+                wait,
                 expected,
                 reply,
             } in requests
             {
-                let verify = || -> Result<()> {
-                    let executed = db
-                        .get_finalized_eth_header(&tip)
-                        .context("awaiting native execution")?;
+                let verify = || -> Result<EthHeader> {
+                    let start = std::time::Instant::now();
+                    let executed = loop {
+                        let result = if let Some(id) = proposal {
+                            db.get_proposed_eth_header(&id, &tip)
+                        } else {
+                            db.get_finalized_eth_header(&tip)
+                        };
+                        if let Some(h) = result {
+                            break h;
+                        }
+                        ensure!(
+                            wait && start.elapsed() < Duration::from_millis(450),
+                            "awaiting native execution"
+                        );
+                        thread::sleep(Duration::from_millis(1));
+                    };
                     ensure!(executed.0.number == tip.0, "wrong native execution height");
-                    for header in expected {
-                        let actual = db
-                            .get_finalized_eth_header(&SeqNum(header.0.number))
+                    for (id, header) in expected {
+                        let number = SeqNum(header.0.number);
+                        let actual = id
+                            .and_then(|id| db.get_proposed_eth_header(&id, &number))
+                            .or_else(|| db.get_finalized_eth_header(&number))
                             .context("missing deferred execution result")?;
                         ensure!(
                             actual == header,
                             "certified primary execution result differs from independent replay"
                         );
                     }
-                    Ok(())
+                    Ok(executed)
                 };
                 let _ = reply.send(verify());
             }
@@ -152,22 +237,53 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
     let db = dir.join("test.db");
     let genesis = fs::read_to_string(dir.join("genesis-root"))?;
     let verify = execution_reader(db, genesis)?;
+    let timeout = std::env::var("COLLISION_STALL_MS")
+        .ok()
+        .map(|v| v.parse::<u64>())
+        .transpose()?
+        .map(Duration::from_millis);
     let replay = Arc::new(NativeReplay(Mutex::new(Execution {
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
+        headers: dir.join("ledger/headers"),
+        finalized: (0, GENESIS_BLOCK_ID),
+        results: BTreeMap::new(),
+        recovery_enabled: timeout.is_some(),
         verify,
     })));
     struct Shared(Arc<NativeReplay>);
     impl Replay for Shared {
+        fn successor(
+            &self,
+            parent: Head,
+            header: &monad_checkpoint::Header,
+            body: &monad_checkpoint::Body,
+        ) -> Result<Head> {
+            self.0.successor(parent, header, body)
+        }
+        fn result(&self, head: Head) -> Option<EthHeader> {
+            self.0.result(head)
+        }
+        fn finalized(&self, head: Head) -> Result<()> {
+            self.0.finalized(head)
+        }
         fn replay(&self, parent: Head, blocks: &[Block]) -> Result<()> {
             self.0.replay(parent, blocks)
         }
     }
-    let replica = Arc::new(Replica::new(
+    let mut replica = Replica::new(
         roster.clone(),
         dir.join("custody"),
         Box::new(Shared(replay.clone())),
-    )?);
+    )?;
+    if let Some(timeout) = timeout {
+        let index: usize = std::env::var("COLLISION_VOTER")?.parse()?;
+        let path = PathBuf::from(std::env::var("COLLISION_CONTROL")?);
+        replica.control = Some(monad_checkpoint::control::Voter::open(
+            &path, index, timeout,
+        )?);
+    }
+    let replica = Arc::new(replica);
     let offers = dir.join("offers");
     let target = Arc::downgrade(&replica);
     thread::Builder::new()

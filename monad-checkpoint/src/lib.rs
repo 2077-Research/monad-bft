@@ -273,3 +273,30 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
 pub fn boundary(head: Head) -> [u8; 40] {
     control::boundary(head.0, &head.1 .0 .0)
 }
+
+/// Private native execution-ledger header. The WAN QC stays intact. The final field
+/// identifies the application parent to the EVM when the two block histories diverge.
+pub fn recovery_header(parent: Head, wan: &Header) -> Result<(Head, Vec<u8>)> {
+    use alloy_rlp::Encodable;
+    use monad_crypto::hasher::{Hasher, HasherType};
+    let number = parent.0.checked_add(1).context("height overflow")?;
+    let mut h = wan.clone();
+    h.seq_num = monad_types::SeqNum(number);
+    h.execution_inputs.number = number;
+    h.delayed_execution_results.clear();
+    let raw = alloy_rlp::encode(h);
+    let mut fields = raw.as_slice();
+    let list = alloy_rlp::Header::decode(&mut fields)?;
+    ensure!(list.list && fields.len() == list.payload_length);
+    let mut out = Vec::new();
+    alloy_rlp::Header {
+        list: true,
+        payload_length: fields.len() + parent.1.length(),
+    }
+    .encode(&mut out);
+    out.extend_from_slice(fields);
+    parent.1.encode(&mut out);
+    let mut hash = HasherType::new();
+    hash.update(&out);
+    Ok(((number, BlockId(hash.hash())), out))
+}

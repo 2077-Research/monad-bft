@@ -103,6 +103,10 @@ fn main() -> Result<()> {
     ensure!(matches!(mode.as_str(), "native" | "primary" | "hard") && (mode == "native" || k > 0));
     let mut head = (0, GENESIS_BLOCK_ID);
     let mut applied = head;
+    let committee = std::env::var_os("COLLISION_CONTROL")
+        .map(|p| monad_checkpoint::control::Committee::open(Path::new(&p)))
+        .transpose()?;
+    let mut recovery = false;
     let mut pending = VecDeque::<Block>::new();
     let mut previous = GENESIS_BLOCK_ID;
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -146,9 +150,68 @@ fn main() -> Result<()> {
                     .body()
                     .checkpoint()
                     .context("missing native checkpoint")?;
-                let r: Record = alloy_rlp::decode_exact(raw)?;
+                let (normal, effect) = monad_checkpoint::control::split(raw)?;
+                let r: Record = alloy_rlp::decode_exact(normal)?;
+                if let Some(e) = effect {
+                    ensure!(
+                        r.batch.is_none() && e.head == monad_checkpoint::boundary(applied),
+                        "wrong applied boundary"
+                    );
+                    match e.kind {
+                        monad_checkpoint::control::ENTER => {
+                            ensure!(!recovery);
+                            committee
+                                .as_ref()
+                                .context("missing registration")?
+                                .verify(&e.head, e.data)?;
+                            recovery = true;
+                            writeln!(out, "TAKEOVER {} {}", outer.get_seq_num().0, applied.0)?;
+                        }
+                        monad_checkpoint::control::SUCCESSOR => {
+                            ensure!(
+                                recovery
+                                    && e.data.is_empty()
+                                    && !outer.body().execution_body.transactions.is_empty()
+                            );
+                            applied = monad_checkpoint::recovery_header(applied, outer.header())?.0;
+                            writeln!(
+                                out,
+                                "BLOCK hard {} {} {}",
+                                applied.0,
+                                hex::encode(applied.1 .0 .0),
+                                outer.body().execution_body.transactions.len()
+                            )?;
+                            for tx in &outer.body().execution_body.transactions {
+                                writeln!(out, "TX hard {} {}", applied.0, tx.tx_hash())?;
+                                writeln!(
+                                    out,
+                                    "SUCCESSOR {} {} {}",
+                                    outer.get_seq_num().0,
+                                    applied.0,
+                                    tx.tx_hash()
+                                )?;
+                            }
+                        }
+                        monad_checkpoint::control::RESULT => {
+                            ensure!(recovery);
+                            let h: monad_eth_types::EthHeader = alloy_rlp::decode_exact(e.data)?;
+                            ensure!(h.0.number == applied.0);
+                            writeln!(
+                                out,
+                                "STATE hard {} {} {} {} {}",
+                                outer.get_seq_num().0,
+                                h.0.number,
+                                h.0.state_root,
+                                h.0.transactions_root,
+                                h.0.receipts_root
+                            )?;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
                 ensure!(r.parent == outer.get_parent_id());
                 if let Some(b) = r.batch {
+                    ensure!(!recovery);
                     applied = b.verify(applied, &primary)?;
                     report(&b.blocks[..b.count as usize], mode, &mut out)?;
                     writeln!(
