@@ -27,7 +27,7 @@ fn configure(stream: &TcpStream) -> Result<()> {
     stream.set_nodelay(true)?;
     Ok(())
 }
-fn connect(peer: SocketAddr) -> Result<TcpStream> {
+pub(crate) fn connect(peer: SocketAddr) -> Result<TcpStream> {
     let stream = TcpStream::connect_timeout(&peer, IO_TIMEOUT)?;
     configure(&stream)?;
     Ok(stream)
@@ -67,7 +67,7 @@ fn get_frame(stream: &mut TcpStream) -> Result<Option<Batch>> {
     Ok(Some(alloy_rlp::decode_exact(&bytes)?))
 }
 
-fn serve(
+pub(crate) fn serve(
     addr: SocketAddr,
     name: &str,
     mut request: impl FnMut(&mut TcpStream) -> Result<()> + Send + 'static,
@@ -173,4 +173,22 @@ pub fn fetch_proof(peer: SocketAddr, head: Head) -> Result<Option<Batch>> {
     let mut stream = connect(peer)?;
     put_head(&mut stream, head)?;
     get_frame(&mut stream)
+}
+
+/// Accept one signed simple send for the named recovered predecessor.
+pub fn recovery_ingress(
+    addr: SocketAddr,
+    mut accept: impl FnMut([u8; 32], &[u8]) -> Result<()> + Send + 'static,
+) -> Result<()> {
+    serve(addr, "recovery-ingress", move |stream| {
+        let mut parent = [0; 32];
+        stream.read_exact(&mut parent)?;
+        let mut size = [0; 2];
+        stream.read_exact(&mut size)?;
+        let mut raw = vec![0; u16::from_be_bytes(size) as usize];
+        stream.read_exact(&mut raw)?;
+        accept(parent, &raw)?;
+        stream.write_all(&[1])?;
+        Ok(())
+    })
 }

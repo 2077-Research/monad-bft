@@ -5582,6 +5582,7 @@ dependencies = [
  "actix-web",
  "agent",
  "alloy-consensus",
+ "alloy-eips",
  "alloy-rlp",
  "anyhow",
  "chrono",

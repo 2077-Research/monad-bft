@@ -111,6 +111,7 @@ pub fn setup(dir: &Path, weights: &[u64]) -> Result<()> {
     }
     publish(&dir.join("committee"), &public)
 }
+#[derive(Clone)]
 pub struct Committee {
     domain: [u8; 32],
     members: Vec<(u64, PublicKey)>,
@@ -140,6 +141,13 @@ impl Committee {
             domain: bytes[..32].try_into()?,
             members,
             total,
+        })
+    }
+    fn accepts_vote(&self, id: usize, head: &[u8], signature: &[u8]) -> bool {
+        self.members.get(id).is_some_and(|(_, pk)| {
+            Signature::from_bytes(signature).is_ok_and(|sig| {
+                sig.verify(true, head, DST, &self.domain, pk, false) == BLST_ERROR::BLST_SUCCESS
+            })
         })
     }
     pub fn verify(&self, head: &[u8; 40], cert: &[u8]) -> Result<()> {
@@ -183,6 +191,76 @@ pub struct Voter {
     observed: Arc<Mutex<Option<Observed>>>,
     changed: mpsc::Sender<()>,
 }
+// All peers independently verify a signed stall observation before storing it locally.
+fn ballot_network(
+    committee: &Committee,
+    ballots: &Path,
+    id: usize,
+    observed: &Arc<Mutex<Option<Observed>>>,
+) -> Result<Vec<mpsc::Sender<[u8; 138]>>> {
+    let Ok(bind) = std::env::var("COLLISION_BALLOT_LISTEN") else {
+        return Ok(Vec::new());
+    };
+    let directory = ballots.to_owned();
+    let committee = committee.clone();
+    let clock = observed.clone();
+    crate::network::serve(bind.parse()?, "stall-in", move |stream| {
+        let mut ballot = [0u8; 138];
+        stream.read_exact(&mut ballot)?;
+        let signer = usize::from(u16::from_be_bytes(ballot[..2].try_into()?));
+        let head = &ballot[2..42];
+        ensure!(
+            signer != id
+                && clock
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|o| !o.recovery && o.head == head),
+            "stall observation for another boundary"
+        );
+        ensure!(
+            committee.accepts_vote(signer, head, &ballot[42..]),
+            "invalid stall observation"
+        );
+        let path = directory.join(format!("{}-{signer}", hex(head)));
+        if !path.exists() {
+            publish(&path, &ballot[42..])?;
+        }
+        stream.write_all(&[1])?;
+        Ok(())
+    })?;
+    let mut senders = Vec::new();
+    for address in std::env::var("COLLISION_BALLOT_PEERS")?.split(',') {
+        let peer = address.parse()?;
+        let (tx, rx) = mpsc::channel::<[u8; 138]>();
+        std::thread::Builder::new()
+            .name("stall-out".into())
+            .spawn(move || {
+                while let Ok(mut ballot) = rx.recv() {
+                    loop {
+                        let send = || -> Result<()> {
+                            let mut stream = crate::network::connect(peer)?;
+                            stream.write_all(&ballot)?;
+                            let mut ack = [0];
+                            stream.read_exact(&mut ack)?;
+                            ensure!(ack == [1], "stall observation rejected");
+                            Ok(())
+                        };
+                        if send().is_ok() {
+                            break;
+                        }
+                        match rx.recv_timeout(Duration::from_millis(100)) {
+                            Ok(newer) => ballot = newer,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                            Err(mpsc::RecvTimeoutError::Timeout) => (),
+                        }
+                    }
+                }
+            })?;
+        senders.push(tx);
+    }
+    Ok(senders)
+}
 impl Voter {
     pub fn open(dir: &Path, id: usize, timeout: Duration) -> Result<Self> {
         ensure!(!timeout.is_zero(), "zero stall timeout");
@@ -200,6 +278,7 @@ impl Voter {
         let (changed, updates) = mpsc::channel();
         let clock = observed.clone();
         let ballots = dir.join("ballots");
+        let network = ballot_network(&committee, &ballots, id, &observed)?;
         let domain = committee.domain;
         std::thread::Builder::new()
             .name(format!("stall-{id}"))
@@ -216,6 +295,13 @@ impl Voter {
                                 return;
                             }
                             o.signed = true;
+                            let mut ballot = [0u8; 138];
+                            ballot[..2].copy_from_slice(&(id as u16).to_be_bytes());
+                            ballot[2..42].copy_from_slice(&o.head);
+                            ballot[42..].copy_from_slice(&sig.to_bytes());
+                            for peer in &network {
+                                let _ = peer.send(ballot);
+                            }
                             if let Ok(t) = monotonic_ns() {
                                 let _ = fs::write(
                                     path.with_extension("time"),
@@ -285,6 +371,15 @@ impl Voter {
         }
         Ok(())
     }
+    pub fn recovered_head(&self) -> Option<[u8; 40]> {
+        self.observed
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|o| o.recovery)
+            .map(|o| o.head)
+    }
+
     pub fn certificate(&self, head: &[u8; 40]) -> Option<Vec<u8>> {
         let guard = self.observed.lock().unwrap();
         let o = guard.as_ref()?;
@@ -296,11 +391,7 @@ impl Voter {
         for i in 0..self.committee.members.len() {
             if let Ok(s) = fs::read(self.dir.join(format!("{prefix}-{i}"))) {
                 if s.len() == 96 {
-                    let pk = &self.committee.members[i].1;
-                    if Signature::from_bytes(&s).is_ok_and(|sig| {
-                        sig.verify(true, head, DST, &self.committee.domain, pk, false)
-                            == BLST_ERROR::BLST_SUCCESS
-                    }) {
+                    if self.committee.accepts_vote(i, head, &s) {
                         cert.extend((i as u16).to_be_bytes());
                         cert.extend(s);
                     }

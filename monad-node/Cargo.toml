@@ -54,6 +54,7 @@ actix-server = { workspace = true }
 actix-web = { workspace = true }
 agent = { workspace = true }
 alloy-consensus = { workspace = true }
+alloy-eips.workspace = true
 alloy-rlp = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true, features = ["derive"] }

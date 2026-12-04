@@ -27,6 +27,7 @@ struct Execution {
     verify: mpsc::SyncSender<Query>,
     headers: PathBuf,
     inputs: PathBuf,
+    pending: Option<(Head, monad_checkpoint::Body)>,
     recovery_enabled: bool,
     finalized: Head,
     results: BTreeMap<Head, EthHeader>,
@@ -87,6 +88,11 @@ impl Replay for NativeReplay {
     }
     fn inputs(&self, head: Head) -> Option<monad_checkpoint::Body> {
         let e = self.0.lock().unwrap();
+        if let Some((parent, body)) = &e.pending {
+            if *parent == head {
+                return Some(body.clone());
+            }
+        }
         let path = e.inputs.join(hex::encode(head.1 .0 .0));
         let bytes = fs::read(path).ok()?;
         alloy_rlp::decode_exact(&bytes).ok()
@@ -212,7 +218,10 @@ fn check_sends(
         let to = tx
             .to()
             .context("contract creation is outside the simple-send workload")?;
-        ensure!(from!=to && !to.is_zero(),"invalid simple-send destination");
+        ensure!(
+            from != to && !to.is_zero(),
+            "invalid simple-send destination"
+        );
         for address in [from, to] {
             accounts.entry(address).or_insert_with(|| {
                 db.get_account(&height, version, &address.0 .0)
@@ -371,6 +380,7 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
         inputs: dir.join("recovery-inputs"),
+        pending: None,
         headers: dir.join("ledger/headers"),
         finalized: (0, GENESIS_BLOCK_ID),
         results: BTreeMap::new(),
@@ -416,6 +426,55 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
         )?);
     }
     let replica = Arc::new(replica);
+    if let Ok(bind) = std::env::var("COLLISION_RECOVERY_LISTEN") {
+        ensure!(
+            replica.control.is_some(),
+            "network recovery requires a registered WAN voter"
+        );
+        let target = replica.clone();
+        let state = replay.clone();
+        monad_checkpoint::network::recovery_ingress(bind.parse()?, move |parent, raw| {
+            use alloy_eips::eip2718::Decodable2718;
+            let applied = target
+                .control
+                .as_ref()
+                .and_then(|v| v.recovered_head())
+                .context("WAN has not taken over")?;
+            ensure!(applied[8..] == parent, "wrong recovery predecessor");
+            let tx = alloy_consensus::TxEnvelope::decode_2718_exact(raw)?;
+            let inner = monad_eth_types::EthBlockBody {
+                transactions: vec![tx]
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("too many sends"))?,
+                ..Default::default()
+            };
+            let body = monad_checkpoint::Body::new(
+                monad_consensus_types::payload::ConsensusBlockBodyInner {
+                    execution_body: inner,
+                },
+            );
+            let mut e = state.0.lock().unwrap();
+            let head = e.finalized;
+            ensure!(
+                monad_checkpoint::boundary(head) == applied,
+                "recovery state is not installed"
+            );
+            let (reply, outcome) = mpsc::sync_channel(1);
+            e.verify
+                .send(Query::CheckSends {
+                    parent: head,
+                    body: body.clone(),
+                    base_fee: 0,
+                    gas_limit: 21000,
+                    finalized: true,
+                    reply,
+                })
+                .map_err(|_| anyhow::anyhow!("execution reader stopped"))?;
+            outcome.recv()??;
+            e.pending = Some((head, body));
+            Ok(())
+        })?;
+    }
     if let Ok(bind) = std::env::var("MONAD_CHECKPOINT_LISTEN") {
         let target = replica.clone();
         monad_checkpoint::network::receive(bind.parse()?, move |head, batch| {
