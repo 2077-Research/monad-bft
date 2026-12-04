@@ -72,10 +72,12 @@ fn report(blocks: &[Block], stage: &str, w: &mut impl Write) -> Result<()> {
         for h in &b.header().delayed_execution_results {
             writeln!(
                 w,
-                "STATE {stage} {} {} {}",
+                "STATE {stage} {} {} {} {} {}",
                 b.get_seq_num().0,
                 h.0.number,
-                h.0.state_root
+                h.0.state_root,
+                h.0.transactions_root,
+                h.0.receipts_root
             )?;
         }
     }
