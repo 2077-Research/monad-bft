@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::Duration,
 };
@@ -14,7 +14,7 @@ use anyhow::{ensure, Context, Result};
 use monad_block_persist::{BlockPersist, FileBlockPersist};
 use monad_checkpoint::{Batch, Block, Head, Replay, Replica, Roster, Sigs};
 use monad_consensus_types::validator_data::ValidatorsConfig;
-use monad_eth_types::EthExecutionProtocol;
+use monad_eth_types::{EthExecutionProtocol, EthHeader};
 use monad_secp::SecpSignature;
 use monad_triedb_utils::TriedbReader;
 use monad_types::{SeqNum, GENESIS_BLOCK_ID};
@@ -24,7 +24,7 @@ type Ledger = FileBlockPersist<SecpSignature, Sigs, EthExecutionProtocol>;
 struct Execution {
     ledger: Ledger,
     ids: BTreeMap<u64, monad_types::BlockId>,
-    db: PathBuf,
+    verify: mpsc::SyncSender<Verify>,
 }
 struct NativeReplay(Mutex<Execution>);
 impl Replay for NativeReplay {
@@ -56,27 +56,87 @@ impl Replay for NativeReplay {
                 e.ids.insert(b.get_seq_num().0, b.get_id());
             }
         }
-        let db = TriedbReader::try_new(&e.db).context("open private C++ execution database")?;
-        let executed = db
-            .get_finalized_eth_header(&new_tip)
-            .context("awaiting native execution")?;
-        ensure!(
-            executed.0.number == new_tip.0,
-            "wrong native execution height"
-        );
-        for block in blocks {
-            for expected in &block.header().delayed_execution_results {
-                let actual = db
-                    .get_finalized_eth_header(&SeqNum(expected.0.number))
-                    .context("missing deferred execution result")?;
-                ensure!(
-                    actual == *expected,
-                    "certified primary execution result differs from independent replay"
-                );
-            }
-        }
-        Ok(())
+        let expected = blocks
+            .iter()
+            .flat_map(|b| b.header().delayed_execution_results.iter().cloned())
+            .collect();
+        let (reply, outcome) = mpsc::sync_channel(1);
+        e.verify
+            .send(Verify {
+                tip: new_tip,
+                expected,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("execution verifier stopped"))?;
+        outcome.recv().context("missing execution response")?
     }
+}
+
+struct Verify {
+    tip: SeqNum,
+    expected: Vec<EthHeader>,
+    reply: mpsc::SyncSender<Result<()>>,
+}
+
+// The native TrieDB library permits exactly one AsyncIO instance on a thread.
+// The consensus thread already owns the WAN execution reader.
+fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Verify>> {
+    let (send, requests) = mpsc::sync_channel::<Verify>(0);
+    let (ready, initialized) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("primary-execution-reader".into())
+        .spawn(move || {
+            let open = || -> Result<TriedbReader> {
+                let db = TriedbReader::try_new(&path)
+                    .context("missing private C++ execution database")?;
+                let actual = db
+                    .get_finalized_eth_header(&SeqNum(0))
+                    .context("missing genesis")?;
+                ensure!(
+                    actual.0.state_root.to_string() == genesis.trim(),
+                    "unregistered EVM genesis"
+                );
+                Ok(db)
+            };
+            let db = match open() {
+                Ok(db) => db,
+                Err(e) => {
+                    let _ = ready.send(Err(e));
+                    return;
+                }
+            };
+            if ready.send(Ok(())).is_err() {
+                return;
+            }
+            for Verify {
+                tip,
+                expected,
+                reply,
+            } in requests
+            {
+                let verify = || -> Result<()> {
+                    let executed = db
+                        .get_finalized_eth_header(&tip)
+                        .context("awaiting native execution")?;
+                    ensure!(executed.0.number == tip.0, "wrong native execution height");
+                    for header in expected {
+                        let actual = db
+                            .get_finalized_eth_header(&SeqNum(header.0.number))
+                            .context("missing deferred execution result")?;
+                        ensure!(
+                            actual == header,
+                            "certified primary execution result differs from independent replay"
+                        );
+                    }
+                    Ok(())
+                };
+                let _ = reply.send(verify());
+            }
+        })?;
+    initialized
+        .recv()
+        .context("execution reader failed to start")??;
+    Ok(send)
 }
 
 /// Directory mode is used by the fixed-roster local deployment. The C++ daemon is a
@@ -91,18 +151,11 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
     let roster = Arc::new(Roster::new(*epoch, data)?);
     let db = dir.join("test.db");
     let genesis = fs::read_to_string(dir.join("genesis-root"))?;
-    let actual = TriedbReader::try_new(&db)
-        .context("missing native replay database")?
-        .get_finalized_eth_header(&SeqNum(0))
-        .context("missing genesis")?;
-    ensure!(
-        actual.0.state_root.to_string() == genesis.trim(),
-        "unregistered EVM genesis"
-    );
+    let verify = execution_reader(db, genesis)?;
     let replay = Arc::new(NativeReplay(Mutex::new(Execution {
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
-        db,
+        verify,
     })));
     struct Shared(Arc<NativeReplay>);
     impl Replay for Shared {
