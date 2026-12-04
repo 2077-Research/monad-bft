@@ -45,6 +45,11 @@ where
 {
     fn propose(&self, parent: monad_types::BlockId, body: &ConsensusBlockBody<EPT>)
         -> bytes::Bytes;
+    fn permits_transactions(
+        &self,
+        parent: monad_types::BlockId,
+        body: &ConsensusBlockBody<EPT>,
+    ) -> bool;
     fn finalized(&self, id: monad_types::BlockId, height: u64);
     fn protect(
         &self,

@@ -198,6 +198,15 @@ impl Replica {
 }
 
 impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
+    fn permits_transactions(&self, parent: BlockId, body: &Body) -> bool {
+        let Some((head, true)) = self.heads.lock().unwrap().get(&parent).copied() else {
+            return false;
+        };
+        let Some(raw) = body.checkpoint() else {
+            return false;
+        };
+        matches!(control::split(raw),Ok((_,Some(e))) if e.kind==control::SUCCESSOR && e.head==boundary(head))
+    }
     fn finalized(&self, id: BlockId, position: u64) {
         if let Some(v) = &self.control {
             if let Some(&(head, recovery)) = self.heads.lock().unwrap().get(&id) {
