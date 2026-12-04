@@ -4845,6 +4845,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "monad-checkpoint"
+version = "0.1.0"
+dependencies = [
+ "alloy-rlp",
+ "anyhow",
+ "bytes",
+ "hex",
+ "monad-bls",
+ "monad-consensus",
+ "monad-consensus-types",
+ "monad-crypto",
+ "monad-eth-types",
+ "monad-secp",
+ "monad-types",
+ "monad-validator",
+ "tracing",
+]
+
+[[package]]
 name = "monad-compress"
 version = "0.1.0"
 dependencies = [
