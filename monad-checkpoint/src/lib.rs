@@ -4,8 +4,8 @@
 pub mod control;
 pub mod ledger;
 pub mod network;
-pub mod store;
 mod proof;
+pub mod store;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -23,7 +23,7 @@ use monad_consensus_types::{
 use monad_eth_types::EthExecutionProtocol;
 use monad_secp::SecpSignature;
 use monad_types::{BlockId, Round, GENESIS_BLOCK_ID};
-pub use proof::{Batch, Block, Body, Head, Header, Roster, Sigs};
+pub use proof::{Batch, Block, Body, Head, Header, Roster, Seal, Sigs};
 pub type Tip = ConsensusTip<SecpSignature, Sigs, EthExecutionProtocol>;
 type TC = TimeoutCertificate<SecpSignature, Sigs, EthExecutionProtocol>;
 
@@ -32,6 +32,7 @@ type TC = TimeoutCertificate<SecpSignature, Sigs, EthExecutionProtocol>;
 pub struct Record {
     pub parent: BlockId,
     pub batch: Option<Batch>,
+    pub seal: Option<Seal>,
 }
 
 /// Performs the role's application replay. Full nodes supply their native execution client.
@@ -88,6 +89,8 @@ pub struct Replica {
     pub control: Option<control::Voter>,
     heads: Mutex<BTreeMap<BlockId, (Head, bool)>>,
     offers: Mutex<BTreeMap<Head, Arc<Batch>>>,
+    seals: Mutex<BTreeMap<Head, Seal>>,
+    pub repair: Option<store::Repair>,
 }
 impl Replica {
     pub fn new(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>) -> Result<Self> {
@@ -104,11 +107,33 @@ impl Replica {
             control: None,
             heads: Mutex::new([(GENESIS_BLOCK_ID, ((0, GENESIS_BLOCK_ID), false))].into()),
             offers: Mutex::default(),
+            seals: Mutex::default(),
+            repair: None,
         })
     }
     pub fn offer(&self, parent: Head, batch: Arc<Batch>) {
         self.offers.lock().unwrap().insert(parent, batch);
     }
+    /// Independently authenticate the range before offering it or advancing the sender.
+    pub fn offer_seal(&self, head: Head, seal: Seal) -> Result<Head> {
+        let batch = self.resolve(head, &seal)?;
+        self.replay
+            .replay(head, &batch.blocks[..batch.count as usize])?;
+        let next = (head.0 + seal.count, seal.last);
+        self.seals.lock().unwrap().insert(head, seal);
+        Ok(next)
+    }
+
+    fn resolve(&self, head: Head, seal: &Seal) -> Result<Batch> {
+        let repair = self
+            .repair
+            .as_ref()
+            .context("streaming custody is unavailable")?;
+        let batch = seal.resolve(head, &self.primary, |id| repair.read(id))?;
+        repair.sync()?;
+        Ok(batch)
+    }
+
     fn admit(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> Result<()> {
         let id = tip.block_header.get_id();
         let parent = tip.block_header.get_parent_id();
@@ -146,7 +171,7 @@ impl Replica {
         );
         let next = if let Some(e) = effect {
             ensure!(
-                e.head == boundary(head) && record.batch.is_none(),
+                e.head == boundary(head) && record.batch.is_none() && record.seal.is_none(),
                 "incorrect recovery boundary"
             );
             let v = self.control.as_ref().context("unregistered recovery")?;
@@ -187,7 +212,21 @@ impl Replica {
                 _ => unreachable!(),
             }
         } else {
-            match record.batch {
+            ensure!(
+                record.batch.is_none() || self.repair.is_none(),
+                "inline source batch in streaming mode"
+            );
+            let batch = match record.seal {
+                Some(seal) => {
+                    ensure!(
+                        !recovery && record.batch.is_none(),
+                        "invalid compact checkpoint"
+                    );
+                    Some(self.resolve(head, &seal)?)
+                }
+                None => record.batch,
+            };
+            match batch {
                 Some(batch) => {
                     ensure!(!recovery, "primary fenced by takeover");
                     let next = batch.verify(head, &self.primary)?;
@@ -310,6 +349,7 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
             let neutral = alloy_rlp::encode(Record {
                 parent,
                 batch: None,
+                seal: None,
             });
             let boundary = boundary(head);
             if recovery {
@@ -349,6 +389,7 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
         alloy_rlp::encode(Record {
             parent,
             batch: batch.as_deref().cloned(),
+            seal: state.and_then(|(head, _)| self.seals.lock().unwrap().get(&head).cloned()),
         })
         .into()
     }

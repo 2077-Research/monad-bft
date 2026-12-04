@@ -88,25 +88,106 @@ impl Batch {
                 && self.child.qc.info.round.0.checked_add(1) == Some(self.child_qc.info.round.0),
             "unlinked commit evidence"
         );
-        let mut cache = CertificateCache::<SecpSignature, Sigs, EthExecutionProtocol>::default();
-        for qc in [&self.child.qc, &self.child_qc] {
-            verify_qc(
-                &mut cache,
-                &|epoch, _| {
-                    if epoch == roster.epoch {
-                        Ok((&roster.set, &roster.keys, roster.first))
-                    } else {
-                        Err(Error::InvalidEpoch)
-                    }
-                },
-                qc,
-            )
-            .map_err(|e| anyhow::anyhow!("QC verification: {e:?}"))?;
-        }
-        ensure!(
-            self.child_qc.get_committable_id(&self.child) == Some(head.1),
-            "tip is not committed"
-        );
+        verify_commit(&self.child, &self.child_qc, head.1, roster)?;
         Ok(output)
     }
+}
+
+/// The child's certified parent binds the entire source ancestry. `last` selects
+/// the exact end of this checkpoint if committing it required a later descendant.
+#[derive(Debug, Clone, RlpEncodable, RlpDecodable)]
+pub struct Seal {
+    pub parent: BlockId,
+    pub last: BlockId,
+    pub count: u64,
+    pub child: Header,
+    pub child_qc: QuorumCertificate<Sigs>,
+}
+
+impl Seal {
+    pub fn resolve(
+        &self,
+        head: Head,
+        roster: &Roster,
+        mut read: impl FnMut(BlockId) -> Result<Block>,
+    ) -> Result<Batch> {
+        ensure!(
+            self.parent == head.1 && self.count > 0,
+            "wrong source predecessor or count"
+        );
+        let end = head
+            .0
+            .checked_add(self.count)
+            .context("checkpoint height overflow")?;
+        ensure!(self.child.seq_num.0 > end, "short checkpoint proof");
+        let mut cursor = self.child.get_parent_id();
+        verify_commit(&self.child, &self.child_qc, cursor, roster)?;
+        let mut height = self.child.seq_num.0 - 1;
+        let mut blocks = Vec::new();
+        while height > head.0 {
+            let block = read(cursor)?;
+            ensure!(
+                block.get_seq_num().0 == height
+                    && block.get_id() == cursor
+                    && block.header().epoch == roster.epoch
+                    && block.get_body_id() == block.body().get_id(),
+                "invalid source block"
+            );
+            if height + 1 == self.child.seq_num.0 {
+                ensure!(
+                    block.get_block_round() <= self.child.qc.info.round,
+                    "invalid certified round"
+                );
+            }
+            if height == end {
+                ensure!(cursor == self.last, "wrong checkpoint range end");
+            }
+            cursor = block.get_parent_id();
+            blocks.push(block);
+            height -= 1;
+        }
+        ensure!(cursor == head.1, "wrong source ancestry");
+        blocks.reverse();
+        Ok(Batch {
+            blocks,
+            count: self.count,
+            child: self.child.clone(),
+            child_qc: self.child_qc.clone(),
+        })
+    }
+}
+
+fn verify_commit(
+    child: &Header,
+    child_qc: &QuorumCertificate<Sigs>,
+    tip: BlockId,
+    roster: &Roster,
+) -> Result<()> {
+    ensure!(
+        child.epoch == roster.epoch
+            && child_qc.info.id == child.get_id()
+            && child_qc.info.round >= child.block_round
+            && child.qc.info.round.0.checked_add(1) == Some(child_qc.info.round.0),
+        "invalid certification"
+    );
+    let mut cache = CertificateCache::<SecpSignature, Sigs, EthExecutionProtocol>::default();
+    for qc in [&child.qc, child_qc] {
+        verify_qc(
+            &mut cache,
+            &|epoch, _| {
+                if epoch == roster.epoch {
+                    Ok((&roster.set, &roster.keys, roster.first))
+                } else {
+                    Err(Error::InvalidEpoch)
+                }
+            },
+            qc,
+        )
+        .map_err(|e| anyhow::anyhow!("QC verification: {e:?}"))?;
+    }
+    ensure!(
+        child_qc.get_committable_id(child) == Some(tip),
+        "tip is not committed"
+    );
+    Ok(())
 }

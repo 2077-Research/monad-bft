@@ -124,7 +124,6 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
         use monad_checkpoint::{ReferenceReplay, Replica, Roster, Sigs};
         use monad_consensus_types::validator_data::ValidatorsConfig;
         let dir = PathBuf::from(folder);
-        let _stream = crate::checkpoint::receive_blocks(&dir)?;
         let config = ValidatorsConfig::<Sigs>::read_from_path(dir.join("validators.toml"))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let (epoch, data) = config
@@ -137,6 +136,7 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
             dir.join("custody"),
             Box::new(ReferenceReplay),
         )?;
+        replica.repair = crate::checkpoint::receive_blocks(&dir)?;
         if let Ok(stall) = std::env::var("COLLISION_STALL_MS") {
             replica.control = Some(monad_checkpoint::control::Voter::open(
                 &PathBuf::from(std::env::var("COLLISION_CONTROL")?),
@@ -146,14 +146,21 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
         }
         let replica = Arc::new(replica);
         let target = replica.clone();
-        monad_checkpoint::network::receive(
-            std::env::var("MONAD_CHECKPOINT_LISTEN")?.parse()?,
-            move |parent, batch| {
-                let next = batch.verify(parent, &roster)?;
-                target.offer(parent, Arc::new(batch));
-                Ok(next)
-            },
-        )?;
+        if replica.repair.is_some() {
+            monad_checkpoint::network::receive(
+                std::env::var("MONAD_CHECKPOINT_LISTEN")?.parse()?,
+                move |head, seal| target.offer_seal(head, seal),
+            )?;
+        } else {
+            monad_checkpoint::network::receive(
+                std::env::var("MONAD_CHECKPOINT_LISTEN")?.parse()?,
+                move |parent, batch: monad_checkpoint::Batch| {
+                    let next = batch.verify(parent, &roster)?;
+                    target.offer(parent, Arc::new(batch));
+                    Ok(next)
+                },
+            )?;
+        }
         EthBlockValidator::with_checkpoints(replica)
     } else {
         EthBlockValidator::default()

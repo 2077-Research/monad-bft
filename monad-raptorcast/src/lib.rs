@@ -287,7 +287,12 @@ where
         Self {
             self_id,
             is_dynamic_fullnode,
-            block_stream: stream::publisher::<ST>(config.shared_key.clone(), segment_size, secondary_redundancy).expect("block stream publisher configuration"),
+            block_stream: stream::publisher::<ST>(
+                config.shared_key.clone(),
+                segment_size,
+                secondary_redundancy,
+            )
+            .expect("block stream publisher configuration"),
             epoch_validators: Default::default(),
             full_node_groups: Default::default(),
             invite_future_dist_max: config.secondary_instance.invite_future_dist_max,
@@ -579,8 +584,13 @@ where
                         }
                     };
 
-                if let (Some(stream), RouterTarget::Raptorcast { round, .. }) = (&self.block_stream, &target) {
-                    if stream.try_send((epoch, *round, outbound_message.clone())).is_err() {
+                if let (Some(stream), RouterTarget::Raptorcast { round, .. }) =
+                    (&self.block_stream, &target)
+                {
+                    if stream
+                        .try_send((epoch, *round, outbound_message.clone()))
+                        .is_err()
+                    {
                         warn!(?round, "block stream queue full or stopped");
                     }
                 }

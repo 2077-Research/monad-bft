@@ -53,7 +53,7 @@ fn put_frame(stream: &mut TcpStream, bytes: &[u8]) -> Result<()> {
     stream.write_all(bytes)?;
     Ok(())
 }
-fn get_frame(stream: &mut TcpStream) -> Result<Option<Batch>> {
+fn get_frame<T: alloy_rlp::Decodable>(stream: &mut TcpStream) -> Result<Option<T>> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
@@ -90,9 +90,9 @@ pub(crate) fn serve(
 }
 
 /// A WAN validator acknowledges its next predecessor only after the native checks and replay succeed.
-pub fn receive(
+pub fn receive<T: alloy_rlp::Decodable>(
     addr: SocketAddr,
-    mut admit: impl FnMut(Head, Batch) -> Result<Head> + Send + 'static,
+    mut admit: impl FnMut(Head, T) -> Result<Head> + Send + 'static,
 ) -> Result<()> {
     let mut head = (0, GENESIS_BLOCK_ID);
     serve(addr, "checkpoint-in", move |stream| {
@@ -113,6 +113,13 @@ pub fn push(ledger: &Path, peers: &[SocketAddr], count: usize) -> Result<()> {
         count > 0 && !peers.is_empty(),
         "checkpoint push needs peers and a positive block count"
     );
+    let compact = std::env::var_os("MONAD_STREAM_PUBLISH").is_some();
+    if compact {
+        let source = Ledger::new(ledger.to_path_buf());
+        serve_blocks(std::env::var("MONAD_STREAM_BIND")?.parse()?, move |id| {
+            crate::ledger::block(&source, id)
+        })?;
+    }
     for &peer in peers {
         let ledger = Ledger::new(ledger.to_path_buf());
         thread::Builder::new()
@@ -125,20 +132,30 @@ pub fn push(ledger: &Path, peers: &[SocketAddr], count: usize) -> Result<()> {
                         if tip.seq_num.0.saturating_sub(head.0) < (count as u64).saturating_add(2) {
                             return Ok(None);
                         }
-                        let Some(mut batch) = committed(&ledger, head, &tip)? else {
-                            return Ok(None);
+                        let bytes = if compact {
+                            let Some(seal) =
+                                crate::ledger::seal(&ledger, head, &tip, count as u64)?
+                            else {
+                                return Ok(None);
+                            };
+                            alloy_rlp::encode(seal)
+                        } else {
+                            let Some(mut batch) = committed(&ledger, head, &tip)? else {
+                                return Ok(None);
+                            };
+                            if batch.blocks.len() < count {
+                                return Ok(None);
+                            }
+                            batch.count = count as u64;
+                            alloy_rlp::encode(batch)
                         };
-                        if batch.blocks.len() < count {
-                            return Ok(None);
-                        }
-                        batch.count = count as u64;
                         let mut stream = connect(peer)?;
                         put_head(&mut stream, head)?;
                         let remote = get_head(&mut stream)?;
                         if remote != head {
                             return Ok(Some(remote));
                         }
-                        put_frame(&mut stream, &alloy_rlp::encode(batch))?;
+                        put_frame(&mut stream, &bytes)?;
                         Ok(Some(get_head(&mut stream)?))
                     };
                     match attempt() {
@@ -191,4 +208,29 @@ pub fn recovery_ingress(
         stream.write_all(&[1])?;
         Ok(())
     })
+}
+
+pub fn serve_blocks(
+    addr: SocketAddr,
+    read: impl Fn(BlockId) -> Result<crate::Block> + Send + 'static,
+) -> Result<()> {
+    serve(addr, "source-blocks", move |stream| {
+        let mut id = [0; 32];
+        stream.read_exact(&mut id)?;
+        let bytes = read(BlockId(Hash(id)))
+            .map(alloy_rlp::encode)
+            .unwrap_or_default();
+        put_frame(stream, &bytes)
+    })
+}
+
+pub fn fetch_block(addr: SocketAddr, id: BlockId) -> Result<crate::Block> {
+    let mut stream = connect(addr)?;
+    stream.write_all(&id.0 .0)?;
+    let block: crate::Block = get_frame(&mut stream)?.context("source block unavailable")?;
+    ensure!(
+        block.get_id() == id && block.get_body_id() == block.body().get_id(),
+        "invalid repaired block"
+    );
+    Ok(block)
 }

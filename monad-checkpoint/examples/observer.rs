@@ -138,7 +138,9 @@ fn main() -> Result<()> {
                 let r: Record = alloy_rlp::decode_exact(normal)?;
                 if let Some(e) = effect {
                     ensure!(
-                        r.batch.is_none() && e.head == monad_checkpoint::boundary(applied),
+                        r.batch.is_none()
+                            && r.seal.is_none()
+                            && e.head == monad_checkpoint::boundary(applied),
                         "wrong applied boundary"
                     );
                     match e.kind {
@@ -220,7 +222,16 @@ fn main() -> Result<()> {
                     }
                 }
                 ensure!(r.parent == outer.get_parent_id());
-                if let Some(b) = r.batch {
+                let source = if let Some(seal) = r.seal {
+                    ensure!(!recovery && r.batch.is_none());
+                    let peer = std::env::var("MONAD_STREAM_BLOCK_PEER")?.parse()?;
+                    Some(seal.resolve(applied, &primary, |id| {
+                        monad_checkpoint::network::fetch_block(peer, id)
+                    })?)
+                } else {
+                    r.batch
+                };
+                if let Some(b) = source {
                     ensure!(!recovery);
                     applied = b.verify(applied, &primary)?;
                     report(&b.blocks[..b.count as usize], mode, &mut out)?;

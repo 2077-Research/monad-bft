@@ -22,28 +22,46 @@ use monad_types::{SeqNum, GENESIS_BLOCK_ID};
 type Ledger = FileBlockPersist<SecpSignature, Sigs, EthExecutionProtocol>;
 
 /// Keep tentative source proposals outside the WAN consensus ledger.
-pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Store>> {
-    let Some(primary) = std::env::var_os("MONAD_STREAM_PRIMARY") else { return Ok(None) };
+pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repair>> {
+    let Some(primary) = std::env::var_os("MONAD_STREAM_PRIMARY") else {
+        return Ok(None);
+    };
     let bind = std::env::var("MONAD_STREAM_BIND")?.parse()?;
     let wan = PathBuf::from(std::env::var_os("MONAD_STREAM_WAN").context("stream WAN roster")?);
     let store = monad_checkpoint::store::Store::open(&dir.join("blocks"))?;
     let sink = store.clone();
     monad_raptorcast::stream::receive::<SecpSignature>(
-        bind, Path::new(&primary), &wan, 10_000, 1_000, move |author, bytes| {
+        bind,
+        Path::new(&primary),
+        &wan,
+        10_000,
+        1_000,
+        move |author, bytes| {
             use monad_raptorcast::message::InboundRouterMessage;
             use monad_state::MonadMessage;
             type Message = MonadMessage<SecpSignature, Sigs, EthExecutionProtocol>;
             let Ok(InboundRouterMessage::AppMessage(Message::Consensus(proposal))) =
-                InboundRouterMessage::<Message, SecpSignature>::try_deserialize(&bytes) else { return };
-            if let Some(block) = proposal.streamed_block(author.pubkey()) {
+                InboundRouterMessage::<Message, SecpSignature>::try_deserialize(&bytes)
+            else {
+                return;
+            };
+            if let Some(block) = proposal.streamed_block(&author.pubkey()) {
                 match sink.retain(&block) {
-                    Ok(()) => tracing::debug!(height=block.get_seq_num().0, id=?block.get_id(), "retained streamed block"),
+                    Ok(()) => {
+                        tracing::debug!(height=block.get_seq_num().0, id=?block.get_id(), "retained streamed block")
+                    }
                     Err(error) => tracing::error!(%error, "cannot retain streamed block"),
                 }
             }
         },
     )?;
-    Ok(Some(store))
+    let source = store.clone();
+    monad_checkpoint::network::serve_blocks(bind, move |id| source.read(id))?;
+    let peers = std::env::var("MONAD_STREAM_REPAIR")?
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(monad_checkpoint::store::Repair::new(store, peers)?))
 }
 
 struct Execution {
@@ -299,8 +317,7 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
         .name("primary-execution-reader".into())
         .spawn(move || {
             let open = || -> Result<TriedbReader> {
-                let _stream = receive_blocks(dir)?;
-    let db = TriedbReader::try_new(&path)
+                let db = TriedbReader::try_new(&path)
                     .context("missing private C++ execution database")?;
                 let actual = db
                     .get_finalized_eth_header(&SeqNum(0))
@@ -444,6 +461,7 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
         dir.join("custody"),
         Box::new(Shared(replay.clone())),
     )?;
+    replica.repair = receive_blocks(dir)?;
     if let Some(timeout) = timeout {
         let index: usize = std::env::var("COLLISION_VOTER")?.parse()?;
         let path = PathBuf::from(std::env::var("COLLISION_CONTROL")?);
@@ -503,12 +521,18 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
     }
     if let Ok(bind) = std::env::var("MONAD_CHECKPOINT_LISTEN") {
         let target = replica.clone();
-        monad_checkpoint::network::receive(bind.parse()?, move |head, batch| {
-            let next = batch.verify(head, &roster)?;
-            replay.replay(head, &batch.blocks[..batch.count as usize])?;
-            target.offer(head, Arc::new(batch));
-            Ok(next)
-        })?;
+        if replica.repair.is_some() {
+            monad_checkpoint::network::receive(bind.parse()?, move |head, seal| {
+                target.offer_seal(head, seal)
+            })?;
+        } else {
+            monad_checkpoint::network::receive(bind.parse()?, move |head, batch: Batch| {
+                let next = batch.verify(head, &roster)?;
+                replay.replay(head, &batch.blocks[..batch.count as usize])?;
+                target.offer(head, Arc::new(batch));
+                Ok(next)
+            })?;
+        }
         let config = ValidatorsConfig::<Sigs>::read_from_path(wan_validators)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let (epoch, data) = config

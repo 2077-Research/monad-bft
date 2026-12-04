@@ -63,3 +63,50 @@ impl Store {
         Ok(())
     }
 }
+
+/// A protection check only reads local custody. Missing data is requested on a
+/// separate thread, including when a certificate arrives before its stream.
+pub struct Repair {
+    pub store: Store,
+    requests: std::sync::mpsc::SyncSender<BlockId>,
+}
+impl Repair {
+    pub fn new(store: Store, peers: Vec<std::net::SocketAddr>) -> Result<Self> {
+        ensure!(!peers.is_empty(), "empty repair roster");
+        let (requests, queue) = std::sync::mpsc::sync_channel(64);
+        let sink = store.clone();
+        std::thread::Builder::new()
+            .name("block-repair".into())
+            .spawn(move || {
+                for id in queue {
+                    if sink.path(id).exists() {
+                        continue;
+                    }
+                    for &peer in &peers {
+                        if let Ok(block) = crate::network::fetch_block(peer, id) {
+                            match sink.retain(&block) {
+                                Ok(()) => {
+                                    tracing::debug!(?id, "repaired source block");
+                                    break;
+                                }
+                                Err(error) => {
+                                    tracing::error!(%error, "cannot store repaired block")
+                                }
+                            }
+                        }
+                    }
+                }
+            })?;
+        Ok(Self { store, requests })
+    }
+
+    pub fn read(&self, id: BlockId) -> Result<Block> {
+        self.store.read(id).inspect_err(|_| {
+            let _ = self.requests.try_send(id);
+        })
+    }
+
+    pub fn sync(&self) -> Result<()> {
+        Ok(File::open(&self.store.0)?.sync_all()?)
+    }
+}
