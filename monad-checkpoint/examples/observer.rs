@@ -94,6 +94,7 @@ fn main() -> Result<()> {
         "mode ledger roster primary-roster batch-size offers-dir"
     );
     let mode = &a[0];
+    let fault_trace = std::env::var_os("MONAD_CHECKPOINT_FAULT_TRACE").is_some();
     let store = Ledger::new(PathBuf::from(&a[1]).canonicalize()?);
     let local = roster(Path::new(&a[2]))?;
     let primary = roster(Path::new(&a[3]))?;
@@ -135,6 +136,12 @@ fn main() -> Result<()> {
         head = batch.verify(head, &local)?;
         if mode == "hard" {
             for outer in batch.blocks {
+                if fault_trace {
+                    writeln!(out, "WAN {}", outer.get_seq_num().0)?;
+                    for tx in &outer.body().execution_body.transactions {
+                        writeln!(out, "WAN_TX {} {}", outer.get_seq_num().0, tx.tx_hash())?;
+                    }
+                }
                 let raw = outer
                     .body()
                     .checkpoint()
