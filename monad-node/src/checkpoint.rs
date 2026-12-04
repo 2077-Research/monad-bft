@@ -515,6 +515,15 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
                 monad_checkpoint::boundary(head) == applied,
                 "recovery state is not installed"
             );
+            if let Some((existing, queued)) = &e.pending {
+                if *existing == head {
+                    ensure!(
+                        queued.get_id() == body.get_id(),
+                        "a different recovery submission is already pending for this predecessor"
+                    );
+                    return Ok(());
+                }
+            }
             let (reply, outcome) = mpsc::sync_channel(1);
             e.verify
                 .send(Query::CheckSends {
