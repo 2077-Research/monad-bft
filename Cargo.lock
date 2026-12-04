@@ -4848,11 +4848,13 @@ dependencies = [
 name = "monad-checkpoint"
 version = "0.1.0"
 dependencies = [
+ "alloy-consensus",
  "alloy-rlp",
  "anyhow",
  "blst",
  "bytes",
  "hex",
+ "libc",
  "monad-block-persist",
  "monad-bls",
  "monad-consensus",

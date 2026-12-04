@@ -32,7 +32,19 @@ pub struct Record {
 }
 
 /// Performs the role's application replay. Full nodes supply their native execution client.
+#[derive(RlpEncodable, RlpDecodable)]
+#[rlp(trailing)]
+pub struct RecoveryInput {
+    pub body: Body,
+    pub previous: Option<monad_eth_types::EthHeader>,
+}
 pub trait Replay: Send + Sync {
+    fn inputs(&self, _parent: Head) -> Option<Body> {
+        None
+    }
+    fn separate_inputs(&self) -> bool {
+        false
+    }
     /// Return the opaque application ID for the executed successor. Full nodes also retain its native execution result.
     fn successor(&self, parent: Head, header: &Header, body: &Body) -> Result<Head>;
     fn finalized(&self, _head: Head) -> Result<()> {
@@ -122,13 +134,24 @@ impl Replica {
                         head
                     }
                     control::SUCCESSOR => {
-                        ensure!(
-                            recovery
-                                && e.data.is_empty()
-                                && !body.execution_body.transactions.is_empty(),
-                            "invalid recovery application block"
-                        );
-                        self.replay.successor(head, &tip.block_header, body)?
+                        ensure!(recovery, "invalid recovery application block");
+                        if self.replay.separate_inputs() {
+                            let inputs: RecoveryInput = alloy_rlp::decode_exact(e.data)?;
+                            ensure!(
+                                inputs.previous == self.replay.result(head)
+                                    && inputs.body.checkpoint().is_none()
+                                    && !inputs.body.execution_body.transactions.is_empty(),
+                                "invalid recovery input"
+                            );
+                            self.replay
+                                .successor(head, &tip.block_header, &inputs.body)?
+                        } else {
+                            ensure!(
+                                e.data.is_empty() && !body.execution_body.transactions.is_empty(),
+                                "empty recovery proposal"
+                            );
+                            self.replay.successor(head, &tip.block_header, body)?
+                        }
                     }
                     control::RESULT => {
                         let result: monad_eth_types::EthHeader = alloy_rlp::decode_exact(e.data)?;
@@ -199,6 +222,9 @@ impl Replica {
 
 impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
     fn permits_transactions(&self, parent: BlockId, body: &Body) -> bool {
+        if self.replay.separate_inputs() {
+            return false;
+        }
         let Some((head, true)) = self.heads.lock().unwrap().get(&parent).copied() else {
             return false;
         };
@@ -229,7 +255,21 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
             });
             let boundary = boundary(head);
             if recovery {
-                if !body.execution_body.transactions.is_empty() {
+                if self.replay.separate_inputs() {
+                    if let Some(body) = self.replay.inputs(head) {
+                        let payload = RecoveryInput {
+                            body,
+                            previous: self.replay.result(head),
+                        };
+                        return control::wrap(
+                            &neutral,
+                            control::SUCCESSOR,
+                            &boundary,
+                            &alloy_rlp::encode(payload),
+                        )
+                        .into();
+                    }
+                } else if !body.execution_body.transactions.is_empty() {
                     return control::wrap(&neutral, control::SUCCESSOR, &boundary, &[]).into();
                 }
                 if let Some(result) = self.replay.result(head) {
@@ -276,7 +316,7 @@ pub fn boundary(head: Head) -> [u8; 40] {
 
 /// Private native execution-ledger header. The WAN QC stays intact. The final field
 /// identifies the application parent to the EVM when the two block histories diverge.
-pub fn recovery_header(parent: Head, wan: &Header) -> Result<(Head, Vec<u8>)> {
+pub fn recovery_header(parent: Head, wan: &Header, app: Option<&Body>) -> Result<(Head, Vec<u8>)> {
     use alloy_rlp::Encodable;
     use monad_crypto::hasher::{Hasher, HasherType};
     let number = parent.0.checked_add(1).context("height overflow")?;
@@ -284,6 +324,11 @@ pub fn recovery_header(parent: Head, wan: &Header) -> Result<(Head, Vec<u8>)> {
     h.seq_num = monad_types::SeqNum(number);
     h.execution_inputs.number = number;
     h.delayed_execution_results.clear();
+    if let Some(body) = app {
+        h.block_body_id = body.get_id();
+        h.execution_inputs.transactions_root =
+            *alloy_consensus::proofs::calculate_transaction_root(&body.execution_body.transactions);
+    }
     let raw = alloy_rlp::encode(h);
     let mut fields = raw.as_slice();
     let list = alloy_rlp::Header::decode(&mut fields)?;

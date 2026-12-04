@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,7 +34,7 @@ pub struct Effect<'a> {
 
 /// Keeps existing encodings for ordinary checkpoints.
 pub fn wrap(normal: &[u8], kind: u8, head: &[u8; 40], data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(MAGIC.len() + 49 + normal.len() + data.len());
     out.extend(MAGIC);
     out.push(kind);
     out.extend(head);
@@ -87,7 +87,7 @@ fn publish(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Generates one experimental registration. Only the named voter receives its signing key.
+/// Generates a new local registration and a separate key file for each voter.
 pub fn setup(dir: &Path, weights: &[u64]) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     ensure!(
@@ -180,9 +180,8 @@ pub struct Voter {
     pub committee: Committee,
     dir: PathBuf,
     id: usize,
-    key: SecretKey,
-    timeout: Duration,
-    observed: Mutex<Option<Observed>>,
+    observed: Arc<Mutex<Option<Observed>>>,
+    changed: mpsc::Sender<()>,
 }
 impl Voter {
     pub fn open(dir: &Path, id: usize, timeout: Duration) -> Result<Self> {
@@ -197,13 +196,59 @@ impl Voter {
                 .is_some_and(|(_, pk)| pk == &key.sk_to_pk()),
             "unregistered voter"
         );
+        let observed: Arc<Mutex<Option<Observed>>> = Arc::default();
+        let (changed, updates) = mpsc::channel();
+        let clock = observed.clone();
+        let ballots = dir.join("ballots");
+        let domain = committee.domain;
+        std::thread::Builder::new()
+            .name(format!("stall-{id}"))
+            .spawn(move || loop {
+                let countdown = {
+                    let mut guard = clock.lock().unwrap();
+                    match guard.as_mut() {
+                        Some(o) if o.recovery => return,
+                        Some(o) if !o.signed && o.since.elapsed() >= timeout => {
+                            let sig = key.sign(&o.head, DST, &domain);
+                            let path = ballots.join(format!("{}-{id}", hex(&o.head)));
+                            if let Err(e) = publish(&path, &sig.to_bytes()) {
+                                eprintln!("cannot publish stall observation: {e:#}");
+                                return;
+                            }
+                            o.signed = true;
+                            if let Ok(t) = monotonic_ns() {
+                                let _ = fs::write(
+                                    path.with_extension("time"),
+                                    format!("{t} {}\n", o.since.elapsed().as_nanos()),
+                                );
+                            }
+                            None
+                        }
+                        Some(o) if !o.signed => Some(timeout.saturating_sub(o.since.elapsed())),
+                        _ => None,
+                    }
+                };
+                match countdown {
+                    Some(wait) => {
+                        if let Err(mpsc::RecvTimeoutError::Disconnected) =
+                            updates.recv_timeout(wait)
+                        {
+                            return;
+                        }
+                    }
+                    None => {
+                        if updates.recv().is_err() {
+                            return;
+                        }
+                    }
+                }
+            })?;
         Ok(Self {
             committee,
             dir: dir.join("ballots"),
             id,
-            key,
-            timeout,
-            observed: Mutex::new(None),
+            observed,
+            changed,
         })
     }
     /// Called only for an applied, natively finalized WAN position. Neutral commitments preserve the timer.
@@ -219,14 +264,6 @@ impl Voter {
             );
             if o.head == head && o.recovery == recovery {
                 o.position = position;
-                if !o.signed && o.since.elapsed() >= self.timeout {
-                    let sig = self.key.sign(&head, DST, &self.committee.domain);
-                    publish(
-                        &self.dir.join(format!("{}-{}", hex(&head), self.id)),
-                        &sig.to_bytes(),
-                    )?;
-                    o.signed = true;
-                }
                 return Ok(());
             }
         }
@@ -237,6 +274,15 @@ impl Voter {
             signed: false,
             recovery,
         });
+        self.changed.send(()).context("stall timer stopped")?;
+        if recovery {
+            if let Ok(t) = monotonic_ns() {
+                let _ = fs::write(
+                    self.dir.join(format!("authority-{}.time", self.id)),
+                    format!("{t} {position} {}\n", hex(&head)),
+                );
+            }
+        }
         Ok(())
     }
     pub fn certificate(&self, head: &[u8; 40]) -> Option<Vec<u8>> {
@@ -265,6 +311,19 @@ impl Voter {
     }
 }
 
+/// CLOCK_MONOTONIC is shared by local processes and lets the fault driver correlate observations.
+pub fn monotonic_ns() -> Result<u64> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: points to an initialized, writable timespec for this synchronous call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(u64::try_from(ts.tv_sec)? * 1_000_000_000 + u64::try_from(ts.tv_nsec)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,11 +343,17 @@ mod tests {
             voter.committed(1, old, false)?;
         }
         assert!(voters[0].certificate(&old).is_none());
-        std::thread::sleep(timeout);
-        for voter in &voters {
-            voter.committed(2, old, false)?;
-        }
-        let cert = voters[0].certificate(&old).unwrap();
+        let start = Instant::now();
+        let cert = loop {
+            if let Some(cert) = voters[0].certificate(&old) {
+                break cert;
+            }
+            ensure!(
+                start.elapsed() < Duration::from_secs(2),
+                "timer required an extra hard commitment to fire"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        };
         committee.verify(&old, &cert)?;
         assert!(committee.verify(&new, &cert).is_err());
         assert!(committee.verify(&old, &cert[..196]).is_err());

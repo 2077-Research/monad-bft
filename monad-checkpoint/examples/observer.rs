@@ -165,23 +165,49 @@ fn main() -> Result<()> {
                                 .context("missing registration")?
                                 .verify(&e.head, e.data)?;
                             recovery = true;
-                            writeln!(out, "TAKEOVER {} {}", outer.get_seq_num().0, applied.0)?;
+                            writeln!(
+                                out,
+                                "TAKEOVER {} {} {}",
+                                outer.get_seq_num().0,
+                                applied.0,
+                                hex::encode(applied.1 .0 .0)
+                            )?;
                         }
                         monad_checkpoint::control::SUCCESSOR => {
-                            ensure!(
-                                recovery
-                                    && e.data.is_empty()
-                                    && !outer.body().execution_body.transactions.is_empty()
-                            );
-                            applied = monad_checkpoint::recovery_header(applied, outer.header())?.0;
+                            ensure!(recovery);
+                            let nested = if e.data.is_empty() {
+                                None
+                            } else {
+                                Some(alloy_rlp::decode_exact::<monad_checkpoint::RecoveryInput>(
+                                    e.data,
+                                )?)
+                            };
+                            if let Some(h) = nested.as_ref().and_then(|x| x.previous.as_ref()) {
+                                ensure!(h.0.number == applied.0);
+                                writeln!(
+                                    out,
+                                    "STATE hard {} {} {} {} {}",
+                                    outer.get_seq_num().0,
+                                    h.0.number,
+                                    h.0.state_root,
+                                    h.0.transactions_root,
+                                    h.0.receipts_root
+                                )?;
+                            }
+                            let input = nested.as_ref().map(|x| &x.body);
+                            let body = input.unwrap_or_else(|| outer.body());
+                            ensure!(!body.execution_body.transactions.is_empty());
+                            applied =
+                                monad_checkpoint::recovery_header(applied, outer.header(), input)?
+                                    .0;
                             writeln!(
                                 out,
                                 "BLOCK hard {} {} {}",
                                 applied.0,
                                 hex::encode(applied.1 .0 .0),
-                                outer.body().execution_body.transactions.len()
+                                body.execution_body.transactions.len()
                             )?;
-                            for tx in &outer.body().execution_body.transactions {
+                            for tx in &body.execution_body.transactions {
                                 writeln!(out, "TX hard {} {}", applied.0, tx.tx_hash())?;
                                 writeln!(
                                     out,

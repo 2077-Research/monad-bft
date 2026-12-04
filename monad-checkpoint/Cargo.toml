@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+alloy-consensus.workspace = true
 alloy-rlp.workspace = true
 anyhow = "1"
 blst.workspace = true
 bytes.workspace = true
 hex.workspace = true
+libc.workspace = true
 monad-bls.workspace = true
 monad-consensus.workspace = true
 monad-consensus-types.workspace = true
