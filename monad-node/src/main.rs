@@ -413,7 +413,7 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
         leader_election,
         block_validator: match std::env::var_os("MONAD_CHECKPOINT_DIR") {
             Some(dir) => EthBlockValidator::with_checkpoints(
-                checkpoint::open(std::path::Path::new(&dir), &wan_ledger, &wan_validators)
+                checkpoint::open(std::path::Path::new(&dir), &wan_ledger, &wan_validators, node_state.chain_config)
                     .map_err(|err| tracing::error!("checkpoint startup: {err:#}"))?,
             ),
             None => EthBlockValidator::default(),

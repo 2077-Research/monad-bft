@@ -12,6 +12,7 @@ use std::{
 
 use anyhow::{ensure, Context, Result};
 use monad_block_persist::{BlockPersist, FileBlockPersist};
+use monad_chain_config::{ChainConfig, MonadChainConfig};
 use monad_checkpoint::{Batch, Block, Head, Replay, Replica, Roster, Sigs};
 use monad_consensus_types::validator_data::ValidatorsConfig;
 use monad_eth_types::{EthExecutionProtocol, EthHeader};
@@ -78,6 +79,8 @@ pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repa
 
 struct Execution {
     ledger: Ledger,
+    config: MonadChainConfig,
+    rejected: PathBuf,
     ids: BTreeMap<u64, monad_types::BlockId>,
     verify: mpsc::SyncSender<Query>,
     headers: PathBuf,
@@ -168,18 +171,23 @@ impl Replay for NativeReplay {
                 && (e.ids.get(&parent.0) == Some(&parent.1) || e.results.contains_key(&parent)),
             "missing recovered application predecessor"
         );
-        let (reply, outcome) = mpsc::sync_channel(1);
-        e.verify
-            .send(Query::CheckSends {
-                parent,
-                body: body.clone(),
-                base_fee: header.execution_inputs.base_fee_per_gas,
-                gas_limit: header.execution_inputs.gas_limit,
-                finalized: e.finalized == parent,
-                reply,
-            })
-            .map_err(|_| anyhow::anyhow!("execution reader stopped"))?;
-        outcome.recv()??;
+        monad_eth_block_validator::EthBlockValidator::<SecpSignature, Sigs>::validate_block_body(
+            header, body, &e.config,
+        )
+        .map_err(|err| anyhow::anyhow!("invalid native recovery body: {err:?}"))?;
+        let rejected = e
+            .rejected
+            .join(head.0.to_string())
+            .join(hex::encode(head.1 .0 .0));
+        if rejected.exists() {
+            if e.pending
+                .as_ref()
+                .is_some_and(|(p, queued)| *p == parent && queued.get_id() == body.get_id())
+            {
+                e.pending = None;
+            }
+            anyhow::bail!("native execution rejected recovery block");
+        }
         let path = e.headers.join(hex::encode(head.1 .0 .0));
         let tmp = path.with_extension("writing");
         fs::write(&tmp, &raw)?;
@@ -199,6 +207,10 @@ impl Replay for NativeReplay {
         let result = outcome.recv()??;
         ensure!(
             result.0.number == head.0
+                && result.0.ommers_hash.0 == header.execution_inputs.ommers_hash
+                && result.0.withdrawals_root.map(|root| root.0)
+                    == Some(header.execution_inputs.withdrawals_root)
+                && result.0.gas_used <= header.execution_inputs.gas_limit
                 && result.0.transactions_root
                     == alloy_consensus::proofs::calculate_transaction_root(
                         &body.execution_body.transactions
@@ -227,90 +239,6 @@ impl Replay for NativeReplay {
 
 enum Query {
     Header(Verify),
-    CheckSends {
-        parent: Head,
-        body: monad_checkpoint::Body,
-        base_fee: u64,
-        gas_limit: u64,
-        finalized: bool,
-        reply: mpsc::SyncSender<Result<()>>,
-    },
-}
-/// Preflight the simple-send application against the actual recovered nonce and balance before passing it to native execution.
-fn check_sends(
-    db: &TriedbReader,
-    parent: Head,
-    finalized: bool,
-    body: &monad_checkpoint::Body,
-    base_fee: u64,
-    gas_limit: u64,
-) -> Result<()> {
-    use alloy_consensus::{transaction::SignerRecoverable, Transaction};
-    use monad_triedb_utils::key::Version;
-    use monad_types::Balance;
-    let height = SeqNum(parent.0);
-    let version = if finalized && db.get_finalized_eth_header(&height).is_some() {
-        Version::Finalized
-    } else {
-        Version::Proposal(parent.1)
-    };
-    ensure!(body.execution_body.ommers.is_empty() && body.execution_body.withdrawals.is_empty());
-    let txs = &body.execution_body.transactions;
-    ensure!(!txs.is_empty() && txs.len() as u64 <= gas_limit / 21000);
-    let mut accounts = BTreeMap::new();
-    for tx in txs {
-        ensure!(
-            tx.is_eip1559()
-                && tx.chain_id() == Some(20143)
-                && tx.gas_limit() == 21000
-                && tx.input().is_empty()
-                && tx.access_list().is_none_or(|list| list.is_empty())
-                && tx.max_fee_per_gas() >= u128::from(base_fee)
-                && tx.max_priority_fee_per_gas().unwrap_or_default() <= tx.max_fee_per_gas(),
-            "invalid devnet simple send"
-        );
-        let from = tx.recover_signer()?;
-        let to = tx
-            .to()
-            .context("contract creation is outside the simple-send workload")?;
-        ensure!(
-            from != to && !to.is_zero(),
-            "invalid simple-send destination"
-        );
-        for address in [from, to] {
-            accounts.entry(address).or_insert_with(|| {
-                db.get_account(&height, version, &address.0 .0)
-                    .unwrap_or_default()
-            });
-        }
-        let sender = accounts.get_mut(&from).unwrap();
-        ensure!(
-            sender.code_hash.is_none() && tx.nonce() == sender.nonce,
-            "wrong recovered account or nonce"
-        );
-        let max_cost = Balance::from(tx.max_fee_per_gas()) * Balance::from(21000u64);
-        ensure!(
-            tx.value()
-                .checked_add(max_cost)
-                .is_some_and(|v| v <= sender.balance),
-            "insufficient recovered funds"
-        );
-        let fee = tx
-            .effective_gas_price(Some(base_fee))
-            .min(tx.max_fee_per_gas());
-        sender.balance -= tx.value() + Balance::from(fee) * Balance::from(21000u64);
-        sender.nonce = sender.nonce.checked_add(1).context("nonce overflow")?;
-        let receiver = accounts.get_mut(&to).unwrap();
-        ensure!(
-            receiver.code_hash.is_none(),
-            "expected a plain send to an EOA"
-        );
-        receiver.balance = receiver
-            .balance
-            .checked_add(tx.value())
-            .context("balance overflow")?;
-    }
-    Ok(())
 }
 struct Verify {
     tip: SeqNum,
@@ -359,19 +287,6 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
                     reply,
                 } = match request {
                     Query::Header(request) => request,
-                    Query::CheckSends {
-                        parent,
-                        body,
-                        base_fee,
-                        gas_limit,
-                        finalized,
-                        reply,
-                    } => {
-                        let _ = reply.send(check_sends(
-                            &db, parent, finalized, &body, base_fee, gas_limit,
-                        ));
-                        continue;
-                    }
                 };
                 let verify = || -> Result<EthHeader> {
                     let start = std::time::Instant::now();
@@ -415,7 +330,12 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
 
 /// Directory mode is used by the fixed-roster local deployment. The C++ daemon is a
 /// separate process that follows this voter's own execution ledger.
-pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<Replica>> {
+pub fn open(
+    dir: &Path,
+    wan_ledger: &Path,
+    wan_validators: &Path,
+    chain: MonadChainConfig,
+) -> Result<Arc<Replica>> {
     let config = ValidatorsConfig::<Sigs>::read_from_path(dir.join("validators.toml"))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let (epoch, data) = config
@@ -432,6 +352,8 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
         .transpose()?
         .map(Duration::from_millis);
     let replay = Arc::new(NativeReplay(Mutex::new(Execution {
+        config: chain,
+        rejected: dir.join("ledger/rejected"),
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
         inputs: dir.join("recovery-inputs"),
@@ -498,10 +420,16 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
                 .context("WAN has not taken over")?;
             ensure!(applied[8..] == parent, "wrong recovery predecessor");
             let tx = alloy_consensus::TxEnvelope::decode_2718_exact(raw)?;
+            use alloy_consensus::{transaction::SignerRecoverable, Transaction};
+            tx.recover_signer()?;
+            ensure!(
+                tx.chain_id().is_none_or(|id| id == chain.chain_id()),
+                "wrong recovery chain"
+            );
             let inner = monad_eth_types::EthBlockBody {
                 transactions: vec![tx]
                     .try_into()
-                    .map_err(|_| anyhow::anyhow!("too many sends"))?,
+                    .map_err(|_| anyhow::anyhow!("too many recovery transactions"))?,
                 ..Default::default()
             };
             let body = monad_checkpoint::Body::new(
@@ -524,18 +452,6 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
                     return Ok(());
                 }
             }
-            let (reply, outcome) = mpsc::sync_channel(1);
-            e.verify
-                .send(Query::CheckSends {
-                    parent: head,
-                    body: body.clone(),
-                    base_fee: 0,
-                    gas_limit: 21000,
-                    finalized: true,
-                    reply,
-                })
-                .map_err(|_| anyhow::anyhow!("execution reader stopped"))?;
-            outcome.recv()??;
             e.pending = Some((head, body));
             Ok(())
         })?;
