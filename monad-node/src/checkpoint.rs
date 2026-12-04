@@ -204,7 +204,7 @@ fn check_sends(
                 && tx.gas_limit() == 21000
                 && tx.input().is_empty()
                 && tx.access_list().is_none_or(|list| list.is_empty())
-                && tx.max_fee_per_gas() >= base_fee.into()
+                && tx.max_fee_per_gas() >= u128::from(base_fee)
                 && tx.max_priority_fee_per_gas().unwrap_or_default() <= tx.max_fee_per_gas(),
             "invalid devnet simple send"
         );
