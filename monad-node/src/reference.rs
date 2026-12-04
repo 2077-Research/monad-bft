@@ -4,7 +4,7 @@ use super::*;
 use alloy_consensus::transaction::SignerRecoverable;
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::B256;
-use anyhow::{ensure, Context};
+use anyhow::Context;
 use monad_chain_config::{revision::ChainParams, MockChainConfig};
 use monad_consensus_types::block::OptimisticCommit;
 use monad_execution_state_read::{AccountState, InMemoryBlockState, InMemoryStateInner};
@@ -56,7 +56,6 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
                     let mut raw = vec![0; usize::from(stream.read_u16().await?)];
                     stream.read_exact(&mut raw).await?;
                     let envelope = alloy_consensus::TxEnvelope::decode_2718_exact(&raw)?;
-                    ensure!(envelope.is_legacy(), "expected bundled legacy input");
                     envelope.recover_signer()?;
                     tx.send(raw).await?;
                     stream.write_u8(1).await?;
