@@ -360,7 +360,7 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
 
 /// Directory mode is used by the fixed-roster local deployment. The C++ daemon is a
 /// separate process that follows this voter's own execution ledger.
-pub fn open(dir: &Path) -> Result<Arc<Replica>> {
+pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<Replica>> {
     let config = ValidatorsConfig::<Sigs>::read_from_path(dir.join("validators.toml"))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let (epoch, data) = config
@@ -483,6 +483,36 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
             target.offer(head, Arc::new(batch));
             Ok(next)
         })?;
+        let config = ValidatorsConfig::<Sigs>::read_from_path(wan_validators)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let (epoch, data) = config
+            .validators
+            .first_key_value()
+            .context("empty WAN roster")?;
+        let wan = Roster::new(*epoch, data)?;
+        let ledger = Ledger::new(wan_ledger.canonicalize()?);
+        let target = Arc::downgrade(&replica);
+        thread::Builder::new()
+            .name("checkpoint-catchup".into())
+            .spawn(move || {
+                let mut head = (0, GENESIS_BLOCK_ID);
+                while let Some(target) = target.upgrade() {
+                    let apply = || -> Result<Option<Head>> {
+                        let tip = ledger.read_proposed_head_bft_header()?;
+                        let Some(batch) = monad_checkpoint::ledger::committed(&ledger, head, &tip)?
+                        else {
+                            return Ok(None);
+                        };
+                        Ok(Some(target.learn_finalized(head, &batch, &wan)?))
+                    };
+                    match apply() {
+                        Ok(Some(next)) => head = next,
+                        Ok(None) => (),
+                        Err(e) => tracing::debug!("awaiting certified WAN history: {e:#}"),
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })?;
         return Ok(replica);
     }
     let offers = dir.join("offers");

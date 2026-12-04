@@ -261,6 +261,8 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
         };
         start().map_err(|e| tracing::error!("cannot start checkpoint push: {e:#}"))?;
     }
+    let wan_ledger = node_state.ledger_path.clone();
+    let wan_validators = node_state.validators_path.clone();
     let mut executor = ParentExecutor {
         metrics: Default::default(),
         router,
@@ -396,7 +398,7 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
         leader_election,
         block_validator: match std::env::var_os("MONAD_CHECKPOINT_DIR") {
             Some(dir) => EthBlockValidator::with_checkpoints(
-                checkpoint::open(std::path::Path::new(&dir))
+                checkpoint::open(std::path::Path::new(&dir), &wan_ledger, &wan_validators)
                     .map_err(|err| tracing::error!("checkpoint startup: {err:#}"))?,
             ),
             None => EthBlockValidator::default(),

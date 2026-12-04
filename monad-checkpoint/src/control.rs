@@ -341,13 +341,19 @@ impl Voter {
     pub fn committed(&self, position: u64, head: [u8; 40], recovery: bool) -> Result<()> {
         let mut guard = self.observed.lock().unwrap();
         if let Some(o) = guard.as_mut() {
-            if position < o.position || o.recovery {
+            if position < o.position {
                 return Ok(());
             }
             ensure!(
                 position != o.position || (o.head == head && o.recovery == recovery),
                 "conflicting hard position"
             );
+            if o.recovery {
+                ensure!(recovery, "finalized WAN authority regressed");
+                o.head = head;
+                o.position = position;
+                return Ok(());
+            }
             if o.head == head && o.recovery == recovery {
                 o.position = position;
                 return Ok(());

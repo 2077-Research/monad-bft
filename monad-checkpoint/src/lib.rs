@@ -81,6 +81,7 @@ impl Replay for ReferenceReplay {
 
 pub struct Replica {
     primary: Arc<Roster>,
+    custody: PathBuf,
     journal: Mutex<Option<File>>,
     replay: Box<dyn Replay>,
     pub control: Option<control::Voter>,
@@ -96,6 +97,7 @@ impl Replica {
         File::open(dir.parent().context("journal parent")?)?.sync_all()?;
         Ok(Self {
             primary,
+            custody: dir,
             journal: Mutex::new(Some(journal)),
             replay,
             control: None,
@@ -115,73 +117,126 @@ impl Replica {
         );
         let mut heads = self.heads.lock().unwrap();
         if !heads.contains_key(&id) {
-            let (head, mut recovery) = *heads
-                .get(&parent)
-                .context("missing verified WAN predecessor")?;
-            let (normal, effect) =
-                control::split(body.checkpoint().context("missing checkpoint record")?)?;
-            let record: Record = alloy_rlp::decode_exact(normal)?;
-            ensure!(record.parent == parent, "wrong WAN predecessor");
-            let next = if let Some(e) = effect {
-                ensure!(
-                    e.head == boundary(head) && record.batch.is_none(),
-                    "incorrect recovery boundary"
-                );
-                let v = self.control.as_ref().context("unregistered recovery")?;
-                match e.kind {
-                    control::ENTER => {
-                        ensure!(!recovery, "already in recovery");
-                        v.committee.verify(&e.head, e.data)?;
-                        recovery = true;
-                        head
-                    }
-                    control::SUCCESSOR => {
-                        ensure!(recovery, "invalid recovery application block");
-                        if self.replay.separate_inputs() {
-                            let inputs: RecoveryInput = alloy_rlp::decode_exact(e.data)?;
-                            ensure!(
-                                inputs.previous == self.replay.result(head)
-                                    && inputs.body.checkpoint().is_none()
-                                    && !inputs.body.execution_body.transactions.is_empty(),
-                                "invalid recovery input"
-                            );
-                            self.replay
-                                .successor(head, &tip.block_header, &inputs.body)?
-                        } else {
-                            ensure!(
-                                e.data.is_empty() && !body.execution_body.transactions.is_empty(),
-                                "empty recovery proposal"
-                            );
-                            self.replay.successor(head, &tip.block_header, body)?
-                        }
-                    }
-                    control::RESULT => {
-                        let result: monad_eth_types::EthHeader = alloy_rlp::decode_exact(e.data)?;
-                        ensure!(
-                            recovery && self.replay.result(head).as_ref() == Some(&result),
-                            "execution result mismatch"
-                        );
-                        head
-                    }
-                    _ => unreachable!(),
-                }
-            } else {
-                match record.batch {
-                    Some(batch) => {
-                        ensure!(!recovery, "primary fenced by takeover");
-                        let next = batch.verify(head, &self.primary)?;
-                        self.replay
-                            .replay(head, &batch.blocks[..batch.count as usize])?;
-                        next
-                    }
-                    None => head,
-                }
-            };
+            let state = self.transition(
+                &tip.block_header,
+                body,
+                *heads
+                    .get(&parent)
+                    .context("missing verified WAN predecessor")?,
+            )?;
             self.record_vote(id, round, tc, Some((tip, body)))?;
-            heads.insert(id, (next, recovery));
+            heads.insert(id, state);
             return Ok(());
         }
         self.record_vote(id, round, tc, None)
+    }
+    fn transition(
+        &self,
+        header: &Header,
+        body: &Body,
+        (head, mut recovery): (Head, bool),
+    ) -> Result<(Head, bool)> {
+        let (normal, effect) =
+            control::split(body.checkpoint().context("missing checkpoint record")?)?;
+        let record: Record = alloy_rlp::decode_exact(normal)?;
+        ensure!(
+            record.parent == header.get_parent_id(),
+            "wrong WAN predecessor"
+        );
+        let next = if let Some(e) = effect {
+            ensure!(
+                e.head == boundary(head) && record.batch.is_none(),
+                "incorrect recovery boundary"
+            );
+            let v = self.control.as_ref().context("unregistered recovery")?;
+            match e.kind {
+                control::ENTER => {
+                    ensure!(!recovery, "already in recovery");
+                    v.committee.verify(&e.head, e.data)?;
+                    recovery = true;
+                    head
+                }
+                control::SUCCESSOR => {
+                    ensure!(recovery, "invalid recovery application block");
+                    if self.replay.separate_inputs() {
+                        let inputs: RecoveryInput = alloy_rlp::decode_exact(e.data)?;
+                        ensure!(
+                            inputs.previous == self.replay.result(head)
+                                && inputs.body.checkpoint().is_none()
+                                && !inputs.body.execution_body.transactions.is_empty(),
+                            "invalid recovery input"
+                        );
+                        self.replay.successor(head, header, &inputs.body)?
+                    } else {
+                        ensure!(
+                            e.data.is_empty() && !body.execution_body.transactions.is_empty(),
+                            "empty recovery proposal"
+                        );
+                        self.replay.successor(head, header, body)?
+                    }
+                }
+                control::RESULT => {
+                    let result: monad_eth_types::EthHeader = alloy_rlp::decode_exact(e.data)?;
+                    ensure!(
+                        recovery && self.replay.result(head).as_ref() == Some(&result),
+                        "execution result mismatch"
+                    );
+                    head
+                }
+                _ => unreachable!(),
+            }
+        } else {
+            match record.batch {
+                Some(batch) => {
+                    ensure!(!recovery, "primary fenced by takeover");
+                    let next = batch.verify(head, &self.primary)?;
+                    self.replay
+                        .replay(head, &batch.blocks[..batch.count as usize])?;
+                    next
+                }
+                None => head,
+            }
+        };
+        Ok((next, recovery))
+    }
+
+    /// A voter may learn a finalized block from native synchronization without having voted on it.
+    /// Retain the certified package before enabling descendants of that block.
+    pub fn learn_finalized(&self, parent: Head, batch: &Batch, wan: &Roster) -> Result<Head> {
+        ensure!(
+            batch.count == batch.blocks.len() as u64,
+            "partial WAN proof"
+        );
+        let next = batch.verify(parent, wan)?;
+        let mut retained = false;
+        for block in &batch.blocks {
+            let id = block.get_id();
+            let mut heads = self.heads.lock().unwrap();
+            if !heads.contains_key(&id) {
+                let predecessor = *heads
+                    .get(&block.get_parent_id())
+                    .context("unknown finalized WAN predecessor")?;
+                let state = self.transition(block.header(), block.body(), predecessor)?;
+                if !retained {
+                    let path = self
+                        .custody
+                        .join(format!("committed-{}", hex::encode(next.1 .0 .0)));
+                    let mut file = File::create(path)?;
+                    file.write_all(&alloy_rlp::encode(batch))?;
+                    file.sync_all()?;
+                    File::open(&self.custody)?.sync_all()?;
+                    retained = true;
+                }
+                heads.insert(id, state);
+            }
+            let (head, recovery) = heads[&id];
+            drop(heads);
+            if let Some(v) = &self.control {
+                self.replay.finalized(head)?;
+                v.committed(block.get_seq_num().0, boundary(head), recovery)?;
+            }
+        }
+        Ok(next)
     }
     fn record_vote(
         &self,
