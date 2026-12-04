@@ -149,6 +149,25 @@ where
         matches!(&self.obj.obj.message, ProtocolMessage::Proposal(_))
     }
 
+    /// Extract a tentative block from a signed primary proposal. A checkpoint
+    /// voter authenticates its order separately against the primary committee.
+    pub fn streamed_block(
+        self,
+        author: &CertificateSignaturePubKey<ST>,
+    ) -> Option<monad_consensus_types::block::ConsensusFullBlock<ST, SCT, EPT>> {
+        self.author_signature
+            .verify::<signing_domain::ConsensusMessage>(&alloy_rlp::encode(&self.obj.obj), author)
+            .ok()?;
+        let ProtocolMessage::Proposal(proposal) = self.obj.obj.message else {
+            return None;
+        };
+        monad_consensus_types::block::ConsensusFullBlock::new(
+            proposal.tip.block_header,
+            proposal.block_body,
+        )
+        .ok()
+    }
+
     pub fn prefilter(
         &self,
         root_info: Option<&RootInfo>,

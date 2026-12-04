@@ -21,6 +21,31 @@ use monad_types::{SeqNum, GENESIS_BLOCK_ID};
 
 type Ledger = FileBlockPersist<SecpSignature, Sigs, EthExecutionProtocol>;
 
+/// Keep tentative source proposals outside the WAN consensus ledger.
+pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Store>> {
+    let Some(primary) = std::env::var_os("MONAD_STREAM_PRIMARY") else { return Ok(None) };
+    let bind = std::env::var("MONAD_STREAM_BIND")?.parse()?;
+    let wan = PathBuf::from(std::env::var_os("MONAD_STREAM_WAN").context("stream WAN roster")?);
+    let store = monad_checkpoint::store::Store::open(&dir.join("blocks"))?;
+    let sink = store.clone();
+    monad_raptorcast::stream::receive::<SecpSignature>(
+        bind, Path::new(&primary), &wan, 10_000, 1_000, move |author, bytes| {
+            use monad_raptorcast::message::InboundRouterMessage;
+            use monad_state::MonadMessage;
+            type Message = MonadMessage<SecpSignature, Sigs, EthExecutionProtocol>;
+            let Ok(InboundRouterMessage::AppMessage(Message::Consensus(proposal))) =
+                InboundRouterMessage::<Message, SecpSignature>::try_deserialize(&bytes) else { return };
+            if let Some(block) = proposal.streamed_block(author.pubkey()) {
+                match sink.retain(&block) {
+                    Ok(()) => tracing::debug!(height=block.get_seq_num().0, id=?block.get_id(), "retained streamed block"),
+                    Err(error) => tracing::error!(%error, "cannot retain streamed block"),
+                }
+            }
+        },
+    )?;
+    Ok(Some(store))
+}
+
 struct Execution {
     ledger: Ledger,
     ids: BTreeMap<u64, monad_types::BlockId>,
@@ -274,7 +299,8 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
         .name("primary-execution-reader".into())
         .spawn(move || {
             let open = || -> Result<TriedbReader> {
-                let db = TriedbReader::try_new(&path)
+                let _stream = receive_blocks(dir)?;
+    let db = TriedbReader::try_new(&path)
                     .context("missing private C++ execution database")?;
                 let actual = db
                     .get_finalized_eth_header(&SeqNum(0))

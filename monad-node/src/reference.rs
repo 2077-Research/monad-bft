@@ -124,6 +124,7 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
         use monad_checkpoint::{ReferenceReplay, Replica, Roster, Sigs};
         use monad_consensus_types::validator_data::ValidatorsConfig;
         let dir = PathBuf::from(folder);
+        let _stream = crate::checkpoint::receive_blocks(&dir)?;
         let config = ValidatorsConfig::<Sigs>::read_from_path(dir.join("validators.toml"))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         let (epoch, data) = config

@@ -4,6 +4,7 @@
 pub mod control;
 pub mod ledger;
 pub mod network;
+pub mod store;
 mod proof;
 use std::{
     collections::BTreeMap,
