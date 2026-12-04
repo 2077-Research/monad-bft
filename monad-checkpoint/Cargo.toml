@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 alloy-rlp.workspace = true
 anyhow = "1"
+blst.workspace = true
 bytes.workspace = true
 hex.workspace = true
 monad-bls.workspace = true

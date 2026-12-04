@@ -4850,6 +4850,7 @@ version = "0.1.0"
 dependencies = [
  "alloy-rlp",
  "anyhow",
+ "blst",
  "bytes",
  "hex",
  "monad-block-persist",

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Whole primary proposals and native adjacent-QC proofs for a fixed committee.
 
+pub mod control;
 mod proof;
 use std::{
     collections::BTreeMap,
@@ -32,10 +33,24 @@ pub struct Record {
 
 /// Performs the role's application replay. Full nodes supply their native execution client.
 pub trait Replay: Send + Sync {
+    /// Return the opaque application ID for the executed successor. Full nodes also retain its native execution result.
+    fn successor(&self, parent: Head, header: &Header, body: &Body) -> Result<Head>;
+    fn finalized(&self, _head: Head) -> Result<()> {
+        Ok(())
+    }
+    fn result(&self, _head: Head) -> Option<monad_eth_types::EthHeader> {
+        None
+    }
     fn replay(&self, parent: Head, blocks: &[Block]) -> Result<()>;
 }
 pub struct ReferenceReplay;
 impl Replay for ReferenceReplay {
+    fn successor(&self, parent: Head, header: &Header, _body: &Body) -> Result<Head> {
+        Ok((
+            parent.0.checked_add(1).context("height overflow")?,
+            header.get_id(),
+        ))
+    }
     fn replay(&self, _: Head, blocks: &[Block]) -> Result<()> {
         for b in blocks {
             ensure!(
@@ -54,7 +69,8 @@ pub struct Replica {
     primary: Arc<Roster>,
     journal: Mutex<Option<File>>,
     replay: Box<dyn Replay>,
-    heads: Mutex<BTreeMap<BlockId, Head>>,
+    pub control: Option<control::Voter>,
+    heads: Mutex<BTreeMap<BlockId, (Head, bool)>>,
     offers: Mutex<BTreeMap<Head, Arc<Batch>>>,
 }
 impl Replica {
@@ -68,7 +84,8 @@ impl Replica {
             primary,
             journal: Mutex::new(Some(journal)),
             replay,
-            heads: Mutex::new([(GENESIS_BLOCK_ID, (0, GENESIS_BLOCK_ID))].into()),
+            control: None,
+            heads: Mutex::new([(GENESIS_BLOCK_ID, ((0, GENESIS_BLOCK_ID), false))].into()),
             offers: Mutex::default(),
         })
     }
@@ -84,23 +101,59 @@ impl Replica {
         );
         let mut heads = self.heads.lock().unwrap();
         if !heads.contains_key(&id) {
-            let head = *heads
+            let (head, mut recovery) = *heads
                 .get(&parent)
                 .context("missing verified WAN predecessor")?;
-            let record: Record =
-                alloy_rlp::decode_exact(body.checkpoint().context("missing checkpoint record")?)?;
+            let (normal, effect) =
+                control::split(body.checkpoint().context("missing checkpoint record")?)?;
+            let record: Record = alloy_rlp::decode_exact(normal)?;
             ensure!(record.parent == parent, "wrong WAN predecessor");
-            let next = match record.batch {
-                Some(batch) => {
-                    let next = batch.verify(head, &self.primary)?;
-                    self.replay
-                        .replay(head, &batch.blocks[..batch.count as usize])?;
-                    next
+            let next = if let Some(e) = effect {
+                ensure!(
+                    e.head == boundary(head) && record.batch.is_none(),
+                    "incorrect recovery boundary"
+                );
+                let v = self.control.as_ref().context("unregistered recovery")?;
+                match e.kind {
+                    control::ENTER => {
+                        ensure!(!recovery, "already in recovery");
+                        v.committee.verify(&e.head, e.data)?;
+                        recovery = true;
+                        head
+                    }
+                    control::SUCCESSOR => {
+                        ensure!(
+                            recovery
+                                && e.data.is_empty()
+                                && !body.execution_body.transactions.is_empty(),
+                            "invalid recovery application block"
+                        );
+                        self.replay.successor(head, &tip.block_header, body)?
+                    }
+                    control::RESULT => {
+                        let result: monad_eth_types::EthHeader = alloy_rlp::decode_exact(e.data)?;
+                        ensure!(
+                            recovery && self.replay.result(head).as_ref() == Some(&result),
+                            "execution result mismatch"
+                        );
+                        head
+                    }
+                    _ => unreachable!(),
                 }
-                None => head,
+            } else {
+                match record.batch {
+                    Some(batch) => {
+                        ensure!(!recovery, "primary fenced by takeover");
+                        let next = batch.verify(head, &self.primary)?;
+                        self.replay
+                            .replay(head, &batch.blocks[..batch.count as usize])?;
+                        next
+                    }
+                    None => head,
+                }
             };
             self.record_vote(id, round, tc, Some((tip, body)))?;
-            heads.insert(id, next);
+            heads.insert(id, (next, recovery));
             return Ok(());
         }
         self.record_vote(id, round, tc, None)
@@ -145,9 +198,47 @@ impl Replica {
 }
 
 impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
-    fn propose(&self, parent: BlockId) -> Bytes {
-        let head = self.heads.lock().unwrap().get(&parent).copied();
-        let batch = head.and_then(|h| self.offers.lock().unwrap().get(&h).cloned());
+    fn finalized(&self, id: BlockId, position: u64) {
+        if let Some(v) = &self.control {
+            if let Some(&(head, recovery)) = self.heads.lock().unwrap().get(&id) {
+                if let Err(e) = self
+                    .replay
+                    .finalized(head)
+                    .and_then(|()| v.committed(position, boundary(head), recovery))
+                {
+                    tracing::error!("cannot apply finalized WAN block: {e:#}");
+                }
+            }
+        }
+    }
+    fn propose(&self, parent: BlockId, body: &Body) -> Bytes {
+        let state = self.heads.lock().unwrap().get(&parent).copied();
+        if let (Some(v), Some((head, recovery))) = (&self.control, state) {
+            let neutral = alloy_rlp::encode(Record {
+                parent,
+                batch: None,
+            });
+            let boundary = boundary(head);
+            if recovery {
+                if !body.execution_body.transactions.is_empty() {
+                    return control::wrap(&neutral, control::SUCCESSOR, &boundary, &[]).into();
+                }
+                if let Some(result) = self.replay.result(head) {
+                    return control::wrap(
+                        &neutral,
+                        control::RESULT,
+                        &boundary,
+                        &alloy_rlp::encode(result),
+                    )
+                    .into();
+                }
+                return neutral.into();
+            }
+            if let Some(cert) = v.certificate(&boundary) {
+                return control::wrap(&neutral, control::ENTER, &boundary, &cert).into();
+            }
+        }
+        let batch = state.and_then(|(h, _)| self.offers.lock().unwrap().get(&h).cloned());
         alloy_rlp::encode(Record {
             parent,
             batch: batch.as_deref().cloned(),
@@ -168,4 +259,8 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
         self.heads.lock().unwrap().contains_key(&id)
             && self.record_vote(id, round, None, None).is_ok()
     }
+}
+
+pub fn boundary(head: Head) -> [u8; 40] {
+    control::boundary(head.0, &head.1 .0 .0)
 }

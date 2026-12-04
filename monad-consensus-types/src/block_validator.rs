@@ -43,7 +43,9 @@ where
     SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>,
     EPT: ExecutionProtocol,
 {
-    fn propose(&self, parent: monad_types::BlockId) -> bytes::Bytes;
+    fn propose(&self, parent: monad_types::BlockId, body: &ConsensusBlockBody<EPT>)
+        -> bytes::Bytes;
+    fn finalized(&self, id: monad_types::BlockId, height: u64);
     fn protect(
         &self,
         tip: &crate::tip::ConsensusTip<ST, SCT, EPT>,

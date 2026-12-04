@@ -402,7 +402,8 @@ where
                 });
                 let block_body = match consensus.block_validator.checkpoints() {
                     Some(policy) => {
-                        block_body.with_checkpoint(policy.propose(high_qc.get_block_id()))
+                        let record = policy.propose(high_qc.get_block_id(), &block_body);
+                        block_body.with_checkpoint(record)
                     }
                     None => block_body,
                 };
@@ -649,6 +650,11 @@ where
         &mut self,
         command: ConsensusCommand<ST, SCT, EPT, BPT, ESRT, CCT, CRT>,
     ) -> WrappedConsensusCommand<ST, SCT, EPT, BPT, ESRT, CCT, CRT> {
+        if let ConsensusCommand::CommitBlocks(OptimisticPolicyCommit::Finalized(block)) = &command {
+            if let Some(policy) = self.block_validator.checkpoints() {
+                policy.finalized(block.get_id(), block.get_seq_num().0);
+            }
+        }
         WrappedConsensusCommand {
             upcoming_leader_rounds: self
                 .try_build_state_wrapper()
