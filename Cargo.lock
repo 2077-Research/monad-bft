@@ -5605,6 +5605,7 @@ dependencies = [
  "monad-eth-block-validator",
  "monad-eth-ledger",
  "monad-eth-testutil",
+ "monad-eth-txpool",
  "monad-eth-txpool-executor",
  "monad-eth-types",
  "monad-execution-state-read",

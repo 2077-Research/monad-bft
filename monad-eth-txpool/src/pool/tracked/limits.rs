@@ -45,6 +45,10 @@ pub struct TrackedTxLimitsConfig {
 }
 
 impl TrackedTxLimitsConfig {
+    pub const fn default_transaction_capacity() -> (usize, u64) {
+        (DEFAULT_MAX_TXS, DEFAULT_MAX_EIP2718_BYTES)
+    }
+
     pub fn new(
         max_addresses: Option<usize>,
         max_txs: Option<usize>,

@@ -10,9 +10,12 @@ use std::{
     time::Duration,
 };
 
+mod pool;
+
+use alloy_consensus::{transaction::SignerRecoverable, Transaction};
 use anyhow::{ensure, Context, Result};
 use monad_block_persist::{BlockPersist, FileBlockPersist};
-use monad_chain_config::{ChainConfig, MonadChainConfig};
+use monad_chain_config::{revision::ChainRevision, ChainConfig, MonadChainConfig};
 use monad_checkpoint::{Batch, Block, Head, Replay, Replica, Roster, Sigs};
 use monad_consensus_types::validator_data::ValidatorsConfig;
 use monad_eth_types::{EthExecutionProtocol, EthHeader};
@@ -86,7 +89,11 @@ struct Execution {
     headers: PathBuf,
     proposed: Option<Head>,
     inputs: PathBuf,
-    pending: Option<(Head, monad_checkpoint::Body)>,
+    pending: pool::Pool,
+    round: monad_types::Round,
+    timestamp: u64,
+    attempt: Option<(Head, Head, monad_checkpoint::Body)>,
+    included: BTreeMap<Head, (Head, Vec<(monad_eth_types::EthAddress, u64)>)>,
     recovery_enabled: bool,
     finalized: Head,
     results: BTreeMap<Head, EthHeader>,
@@ -115,6 +122,8 @@ impl Replay for NativeReplay {
             }
         }
         if new_tip.0 > prior {
+            e.round = last.header().block_round;
+            e.timestamp = last.header().execution_inputs.timestamp;
             e.ledger.update_proposed_head(&last.get_id())?;
             e.proposed = Some((new_tip.0, last.get_id()));
             if !e.recovery_enabled {
@@ -146,11 +155,44 @@ impl Replay for NativeReplay {
     fn separate_inputs(&self) -> bool {
         true
     }
-    fn inputs(&self, head: Head) -> Option<monad_checkpoint::Body> {
-        let e = self.0.lock().unwrap();
-        if let Some((parent, body)) = &e.pending {
-            if *parent == head {
-                return Some(body.clone());
+    fn inputs(
+        &self,
+        head: Head,
+        header: &monad_checkpoint::Header,
+    ) -> Option<monad_checkpoint::Body> {
+        let mut e = self.0.lock().unwrap();
+        if let Some((parent, attempt, body)) = &e.attempt {
+            if *parent == head
+                && e.rejected
+                    .join(attempt.0.to_string())
+                    .join(hex::encode(attempt.1 .0 .0))
+                    .exists()
+            {
+                let body = body.clone();
+                e.pending.rejected(head, &body);
+                e.attempt = None;
+            }
+        }
+        let addresses = e.pending.senders();
+        if !addresses.is_empty() {
+            let (reply, outcome) = mpsc::sync_channel(1);
+            e.verify
+                .send(Query::Nonces {
+                    head,
+                    finalized: head == e.finalized,
+                    addresses,
+                    reply,
+                })
+                .ok()?;
+            let limits = e
+                .config
+                .get_chain_revision(header.block_round)
+                .chain_params();
+            if let Some(body) =
+                e.pending
+                    .proposal(head, header, &e.config, limits, outcome.recv().ok()??)
+            {
+                return Some(body);
             }
         }
         let path = e.inputs.join(hex::encode(head.1 .0 .0));
@@ -182,12 +224,7 @@ impl Replay for NativeReplay {
             .join(head.0.to_string())
             .join(hex::encode(head.1 .0 .0));
         if rejected.exists() {
-            if e.pending
-                .as_ref()
-                .is_some_and(|(p, queued)| *p == parent && queued.get_id() == body.get_id())
-            {
-                e.pending = None;
-            }
+            e.pending.rejected(parent, body);
             anyhow::bail!("native execution rejected recovery block");
         }
         if e.proposed != Some(head) {
@@ -198,6 +235,7 @@ impl Replay for NativeReplay {
             e.ledger.write_bft_body(body)?;
             e.ledger.update_proposed_head(&head.1)?;
             e.proposed = Some(head);
+            e.attempt = Some((parent, head, body.clone()));
         }
         let (reply, outcome) = mpsc::sync_channel(1);
         e.verify
@@ -222,6 +260,15 @@ impl Replay for NativeReplay {
                     ),
             "recovery result does not match the proposed transactions"
         );
+        let included = body
+            .execution_body
+            .transactions
+            .iter()
+            .map(|tx| Ok((tx.recover_signer()?.0 .0, tx.nonce())))
+            .collect::<Result<Vec<_>>>()?;
+        e.included.insert(head, (parent, included));
+        e.round = header.block_round;
+        e.timestamp = header.execution_inputs.timestamp;
         e.results.insert(head, result);
         Ok(head)
     }
@@ -233,6 +280,13 @@ impl Replay for NativeReplay {
                 "unknown finalized application"
             );
             e.ledger.update_finalized_head(&head.1)?;
+            let mut cursor = head;
+            while let Some((parent, included)) = e.included.remove(&cursor) {
+                e.pending.finalized(&included);
+                cursor = parent;
+            }
+            e.included.retain(|h, _| h.0 > head.0);
+            e.results.retain(|h, _| h == &head || h.0 > head.0);
             e.finalized = head;
         }
         Ok(())
@@ -244,6 +298,12 @@ impl Replay for NativeReplay {
 
 enum Query {
     Header(Verify),
+    Nonces {
+        head: Head,
+        finalized: bool,
+        addresses: Vec<monad_eth_types::EthAddress>,
+        reply: mpsc::SyncSender<Option<BTreeMap<monad_eth_types::EthAddress, u64>>>,
+    },
 }
 struct Verify {
     tip: SeqNum,
@@ -322,14 +382,45 @@ fn execution_reader(
                     let Ok(request) = requests.recv() else { break };
                     request
                 };
-                let Query::Header(Verify {
+                let request = match request {
+                    Query::Header(header) => header,
+                    Query::Nonces {
+                        head,
+                        finalized,
+                        addresses,
+                        reply,
+                    } => {
+                        use monad_triedb_utils::key::Version;
+                        let height = SeqNum(head.0);
+                        let version = if finalized && db.get_finalized_eth_header(&height).is_some()
+                        {
+                            Some(Version::Finalized)
+                        } else {
+                            db.get_proposed_eth_header(&head.1, &height)
+                                .map(|_| Version::Proposal(head.1))
+                        };
+                        let _ = reply.send(version.map(|v| {
+                            addresses
+                                .into_iter()
+                                .map(|addr| {
+                                    (
+                                        addr,
+                                        db.get_account(&height, v, &addr).unwrap_or_default().nonce,
+                                    )
+                                })
+                                .collect()
+                        }));
+                        continue;
+                    }
+                };
+                let Verify {
                     tip,
                     proposal,
                     recovery,
                     expected,
                     reply,
-                }) = request;
-                let mut verify = || -> Result<EthHeader> {
+                } = request;
+                let verify = || -> Result<EthHeader> {
                     let Some(executed) = read(tip, proposal) else {
                         watches[usize::from(recovery)] = Some((tip, proposal));
                         anyhow::bail!("awaiting native execution");
@@ -387,7 +478,11 @@ pub fn open(
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
         inputs: dir.join("recovery-inputs"),
-        pending: None,
+        pending: pool::Pool::default(),
+        timestamp: 0,
+        round: monad_types::Round(0),
+        attempt: None,
+        included: BTreeMap::new(),
         proposed: None,
         headers: dir.join("ledger/headers"),
         finalized: (0, GENESIS_BLOCK_ID),
@@ -400,8 +495,12 @@ pub fn open(
         fn separate_inputs(&self) -> bool {
             true
         }
-        fn inputs(&self, head: Head) -> Option<monad_checkpoint::Body> {
-            self.0.inputs(head)
+        fn inputs(
+            &self,
+            head: Head,
+            header: &monad_checkpoint::Header,
+        ) -> Option<monad_checkpoint::Body> {
+            self.0.inputs(head, header)
         }
         fn successor(
             &self,
@@ -451,39 +550,23 @@ pub fn open(
                 .context("WAN has not taken over")?;
             ensure!(applied[8..] == parent, "wrong recovery predecessor");
             let tx = alloy_consensus::TxEnvelope::decode_2718_exact(raw)?;
-            use alloy_consensus::{transaction::SignerRecoverable, Transaction};
-            tx.recover_signer()?;
-            ensure!(
-                tx.chain_id().is_none_or(|id| id == chain.chain_id()),
-                "wrong recovery chain"
-            );
-            let inner = monad_eth_types::EthBlockBody {
-                transactions: vec![tx]
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("too many recovery transactions"))?,
-                ..Default::default()
-            };
-            let body = monad_checkpoint::Body::new(
-                monad_consensus_types::payload::ConsensusBlockBodyInner {
-                    execution_body: inner,
-                },
-            );
+            let sender = tx.recover_signer()?.0 .0;
             let mut e = state.0.lock().unwrap();
             let head = e.finalized;
             ensure!(
                 monad_checkpoint::boundary(head) == applied,
                 "recovery state is not installed"
             );
-            if let Some((existing, queued)) = &e.pending {
-                if *existing == head {
-                    ensure!(
-                        queued.get_id() == body.get_id(),
-                        "a different recovery submission is already pending for this predecessor"
-                    );
-                    return Ok(());
-                }
-            }
-            e.pending = Some((head, body));
+            let limits = chain.get_chain_revision(e.round).chain_params();
+            let revision = chain.get_execution_chain_revision(e.timestamp);
+            monad_eth_block_policy::validation::static_validate_transaction(
+                &tx,
+                chain.chain_id(),
+                limits,
+                revision.execution_chain_params(),
+            )
+            .map_err(|err| anyhow::anyhow!("invalid recovery transaction: {err:?}"))?;
+            e.pending.insert(sender, tx)?;
             Ok(())
         })?;
     }

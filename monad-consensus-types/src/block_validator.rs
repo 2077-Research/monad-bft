@@ -43,7 +43,7 @@ where
     SCT: SignatureCollection<NodeIdPubKey = CertificateSignaturePubKey<ST>>,
     EPT: ExecutionProtocol,
 {
-    fn propose(&self, parent: monad_types::BlockId, body: &ConsensusBlockBody<EPT>)
+    fn propose(&self, header: &ConsensusBlockHeader<ST, SCT, EPT>, body: &ConsensusBlockBody<EPT>)
         -> bytes::Bytes;
     fn permits_transactions(
         &self,

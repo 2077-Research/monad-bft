@@ -43,7 +43,7 @@ pub struct RecoveryInput {
     pub previous: Option<monad_eth_types::EthHeader>,
 }
 pub trait Replay: Send + Sync {
-    fn inputs(&self, _parent: Head) -> Option<Body> {
+    fn inputs(&self, _parent: Head, _header: &Header) -> Option<Body> {
         None
     }
     fn separate_inputs(&self) -> bool {
@@ -351,7 +351,8 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
             }
         }
     }
-    fn propose(&self, parent: BlockId, body: &Body) -> Bytes {
+    fn propose(&self, header: &Header, body: &Body) -> Bytes {
+        let parent = header.get_parent_id();
         let state = self.heads.lock().unwrap().get(&parent).copied();
         if let (Some(v), Some((head, recovery))) = (&self.control, state) {
             let neutral = alloy_rlp::encode(Record {
@@ -362,7 +363,7 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
             let boundary = boundary(head);
             if recovery {
                 if self.replay.separate_inputs() {
-                    if let Some(body) = self.replay.inputs(head) {
+                    if let Some(body) = self.replay.inputs(head, header) {
                         let payload = RecoveryInput {
                             body,
                             previous: self.replay.result(head),

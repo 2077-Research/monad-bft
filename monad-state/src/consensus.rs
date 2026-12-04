@@ -401,14 +401,7 @@ where
                 let block_body = ConsensusBlockBody::new(ConsensusBlockBodyInner {
                     execution_body: proposed_execution_inputs.body,
                 });
-                let block_body = match consensus.block_validator.checkpoints() {
-                    Some(policy) => {
-                        let record = policy.propose(high_qc.get_block_id(), &block_body);
-                        block_body.with_checkpoint(record)
-                    }
-                    None => block_body,
-                };
-                let block_header = ConsensusBlockHeader::new(
+                let mut block_header = ConsensusBlockHeader::new(
                     *consensus.nodeid,
                     epoch,
                     round,
@@ -423,6 +416,15 @@ where
                     base_fee_trend,
                     base_fee_moment,
                 );
+
+                let block_body = if let Some(policy) = consensus.block_validator.checkpoints() {
+                    let record = policy.propose(&block_header, &block_body);
+                    let body = block_body.with_checkpoint(record);
+                    block_header.block_body_id = body.get_id();
+                    body
+                } else {
+                    block_body
+                };
 
                 let p = ProposalMessage {
                     proposal_epoch: epoch,
