@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod history;
 mod pool;
 
 use alloy_consensus::{transaction::SignerRecoverable, Transaction};
@@ -85,6 +86,7 @@ struct Execution {
     config: MonadChainConfig,
     rejected: PathBuf,
     ids: BTreeMap<u64, monad_types::BlockId>,
+    historical: BTreeMap<u64, monad_types::BlockId>,
     verify: mpsc::SyncSender<Query>,
     headers: PathBuf,
     proposed: Option<Head>,
@@ -100,6 +102,57 @@ struct Execution {
 }
 struct NativeReplay(Mutex<Execution>);
 impl Replay for NativeReplay {
+    fn restore(&self, head: Head, result: Option<&EthHeader>) -> Result<()> {
+        let mut e = self.0.lock().unwrap();
+        e.historical = history::finalized(&e.headers, head)?;
+        if head.0 > 0 {
+            let (header, _) = history::read(&e.headers, head.1)?;
+            ensure!(
+                header.seq_num.0 == head.0,
+                "wrong application cursor height"
+            );
+            e.round = header.block_round;
+            e.timestamp = header.execution_inputs.timestamp;
+            e.ids.insert(head.0, head.1);
+            if let Some(result) = result {
+                let (reply, response) = mpsc::sync_channel(1);
+                e.verify
+                    .send(Query::Header(Verify {
+                        tip: SeqNum(head.0),
+                        proposal: None,
+                        recovery: false,
+                        expected: vec![],
+                        reply,
+                    }))
+                    .context("native reader stopped")?;
+                // Finalization may not yet have been consumed by the C++ process when it stopped.
+                let actual = match response.recv()? {
+                    Ok(header) => header,
+                    Err(_) => {
+                        let (reply, response) = mpsc::sync_channel(1);
+                        e.verify
+                            .send(Query::Header(Verify {
+                                tip: SeqNum(head.0),
+                                proposal: Some(head.1),
+                                recovery: false,
+                                expected: vec![],
+                                reply,
+                            }))
+                            .context("native reader stopped")?;
+                        response.recv()??
+                    }
+                };
+                ensure!(
+                    &actual == result,
+                    "restored EVM result differs from custody"
+                );
+                e.results.insert(head, actual);
+            }
+            e.finalized = head;
+        }
+        Ok(())
+    }
+
     fn replay(&self, parent: Head, blocks: &[Block]) -> Result<()> {
         let mut e = self.0.lock().unwrap();
         ensure!(
@@ -116,6 +169,11 @@ impl Replay for NativeReplay {
                     e.ids.get(&b.get_seq_num().0) == Some(&b.get_id()),
                     "conflicting committed source block"
                 );
+            } else if let Some(stored) = e.historical.get(&b.get_seq_num().0) {
+                ensure!(
+                    *stored == b.get_id(),
+                    "certified source differs from the installed private ledger"
+                );
             } else {
                 e.ledger.write_bft_body(b.body())?;
                 e.ledger.write_bft_header(b.header())?;
@@ -124,10 +182,9 @@ impl Replay for NativeReplay {
         if new_tip.0 > prior {
             e.round = last.header().block_round;
             e.timestamp = last.header().execution_inputs.timestamp;
-            e.ledger.update_proposed_head(&last.get_id())?;
-            e.proposed = Some((new_tip.0, last.get_id()));
-            if !e.recovery_enabled {
-                e.ledger.update_finalized_head(&last.get_id())?;
+            if !e.historical.contains_key(&new_tip.0) {
+                e.ledger.update_proposed_head(&last.get_id())?;
+                e.proposed = Some((new_tip.0, last.get_id()));
             }
             for b in blocks {
                 e.ids.insert(b.get_seq_num().0, b.get_id());
@@ -142,7 +199,7 @@ impl Replay for NativeReplay {
         e.verify
             .send(Query::Header(Verify {
                 tip: new_tip,
-                proposal: (e.recovery_enabled && new_tip.0 > e.finalized.0)
+                proposal: (new_tip.0 > e.finalized.0 && !e.historical.contains_key(&new_tip.0))
                     .then_some(last.get_id()),
                 recovery: false,
                 expected,
@@ -227,7 +284,12 @@ impl Replay for NativeReplay {
             e.pending.rejected(parent, body);
             anyhow::bail!("native execution rejected recovery block");
         }
-        if e.proposed != Some(head) {
+        let archived = e.historical.get(&head.0).copied();
+        ensure!(
+            archived.is_none_or(|id| id == head.1),
+            "recovery block conflicts with the installed private ledger"
+        );
+        if archived.is_none() && e.proposed != Some(head) {
             let path = e.headers.join(hex::encode(head.1 .0 .0));
             let tmp = path.with_extension("writing");
             fs::write(&tmp, &raw)?;
@@ -241,7 +303,7 @@ impl Replay for NativeReplay {
         e.verify
             .send(Query::Header(Verify {
                 tip: SeqNum(head.0),
-                proposal: Some(head.1),
+                proposal: archived.is_none().then_some(head.1),
                 recovery: true,
                 expected: vec![],
                 reply,
@@ -279,7 +341,13 @@ impl Replay for NativeReplay {
                 e.ids.get(&head.0) == Some(&head.1) || e.results.contains_key(&head),
                 "unknown finalized application"
             );
-            e.ledger.update_finalized_head(&head.1)?;
+            if let Some(id) = e.historical.remove(&head.0) {
+                ensure!(id == head.1, "conflicting private finality");
+                e.historical.retain(|height, _| *height > head.0);
+            } else {
+                e.ledger.update_finalized_head(&head.1)?;
+                fs::File::open(&e.headers)?.sync_all()?;
+            }
             let mut cursor = head;
             while let Some((parent, included)) = e.included.remove(&cursor) {
                 e.pending.finalized(&included);
@@ -477,6 +545,7 @@ pub fn open(
         rejected: dir.join("ledger/rejected"),
         ledger: Ledger::new(dir.join("ledger").canonicalize()?),
         ids: [(0, GENESIS_BLOCK_ID)].into(),
+        historical: BTreeMap::new(),
         inputs: dir.join("recovery-inputs"),
         pending: pool::Pool::default(),
         timestamp: 0,
@@ -492,6 +561,9 @@ pub fn open(
     })));
     struct Shared(Arc<NativeReplay>);
     impl Replay for Shared {
+        fn restore(&self, head: Head, result: Option<&EthHeader>) -> Result<()> {
+            self.0.restore(head, result)
+        }
         fn separate_inputs(&self) -> bool {
             true
         }
@@ -520,7 +592,7 @@ pub fn open(
             self.0.replay(parent, blocks)
         }
     }
-    let mut replica = Replica::new(
+    let mut replica = Replica::reopen(
         roster.clone(),
         dir.join("custody"),
         Box::new(Shared(replay.clone())),
@@ -533,6 +605,7 @@ pub fn open(
             &path, index, timeout,
         )?);
     }
+    replica.resume_control()?;
     let replica = Arc::new(replica);
     if let Ok(bind) = std::env::var("COLLISION_RECOVERY_LISTEN") {
         ensure!(
@@ -586,18 +659,23 @@ pub fn open(
         )?;
     }
     if let Ok(bind) = std::env::var("MONAD_CHECKPOINT_LISTEN") {
+        let source = replay.0.lock().unwrap().finalized;
         let target = replica.clone();
         if replica.repair.is_some() {
-            monad_checkpoint::network::receive(bind.parse()?, move |head, seal| {
+            monad_checkpoint::network::receive_from(bind.parse()?, source, move |head, seal| {
                 target.offer_seal(head, seal)
             })?;
         } else {
-            monad_checkpoint::network::receive(bind.parse()?, move |head, batch: Batch| {
-                let next = batch.verify(head, &roster)?;
-                replay.replay(head, &batch.blocks[..batch.count as usize])?;
-                target.offer(head, Arc::new(batch));
-                Ok(next)
-            })?;
+            monad_checkpoint::network::receive_from(
+                bind.parse()?,
+                source,
+                move |head, batch: Batch| {
+                    let next = batch.verify(head, &roster)?;
+                    replay.replay(head, &batch.blocks[..batch.count as usize])?;
+                    target.offer(head, Arc::new(batch));
+                    Ok(next)
+                },
+            )?;
         }
         follow_finalized(&replica, wan_ledger, wan_validators)?;
         return Ok(replica);
@@ -658,11 +736,11 @@ pub fn follow_finalized(
         .transpose()?
         .unwrap_or_default();
     let mut remote = peers.into_iter().cycle();
+    let mut head = replica.finalized_cursor();
     let target = Arc::downgrade(replica);
     thread::Builder::new()
         .name("checkpoint-catchup".into())
         .spawn(move || {
-            let mut head = (0, GENESIS_BLOCK_ID);
             while let Some(target) = target.upgrade() {
                 let mut apply = || -> Result<Option<Head>> {
                     if target.needs_wan_history() {

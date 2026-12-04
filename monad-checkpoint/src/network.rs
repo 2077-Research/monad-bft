@@ -92,9 +92,15 @@ pub(crate) fn serve(
 /// A WAN validator acknowledges its next predecessor only after the native checks and replay succeed.
 pub fn receive<T: alloy_rlp::Decodable>(
     addr: SocketAddr,
+    admit: impl FnMut(Head, T) -> Result<Head> + Send + 'static,
+) -> Result<()> {
+    receive_from(addr, (0, GENESIS_BLOCK_ID), admit)
+}
+pub fn receive_from<T: alloy_rlp::Decodable>(
+    addr: SocketAddr,
+    mut head: Head,
     mut admit: impl FnMut(Head, T) -> Result<Head> + Send + 'static,
 ) -> Result<()> {
-    let mut head = (0, GENESIS_BLOCK_ID);
     serve(addr, "checkpoint-in", move |stream| {
         let parent = get_head(stream)?;
         put_head(stream, head)?;

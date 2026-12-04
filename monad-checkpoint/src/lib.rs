@@ -2,6 +2,7 @@
 //! Whole primary proposals and native adjacent-QC proofs for a fixed committee.
 
 pub mod control;
+mod custody;
 pub mod ledger;
 pub mod network;
 mod proof;
@@ -51,6 +52,9 @@ pub trait Replay: Send + Sync {
     }
     /// Return the opaque application ID for the executed successor. Full nodes also retain its native execution result.
     fn successor(&self, parent: Head, header: &Header, body: &Body) -> Result<Head>;
+    fn restore(&self, _head: Head, _result: Option<&monad_eth_types::EthHeader>) -> Result<()> {
+        Ok(())
+    }
     fn finalized(&self, _head: Head) -> Result<()> {
         Ok(())
     }
@@ -85,6 +89,9 @@ pub struct Replica {
     primary: Arc<Roster>,
     custody: PathBuf,
     journal: Mutex<Option<File>>,
+    restored_round: Option<Round>,
+    durable: bool,
+    cursor: Mutex<Option<custody::Cursor>>,
     replay: Box<dyn Replay>,
     pub control: Option<control::Voter>,
     heads: Mutex<BTreeMap<BlockId, (Head, bool)>>,
@@ -96,7 +103,23 @@ pub struct Replica {
 impl Replica {
     pub fn new(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>) -> Result<Self> {
         fs::create_dir(&dir)?;
-        let journal = File::create_new(dir.join("votes.rlp"))?;
+        Self::init(primary, dir, replay, false)
+    }
+    pub fn reopen(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>) -> Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Self::init(primary, dir, replay, true)
+    }
+    fn init(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>, durable: bool) -> Result<Self> {
+        let (journal, restored_round) = custody::open(&dir)?;
+        let cursor = custody::Cursor::read(&dir)?;
+        let mut heads: BTreeMap<_, _> = [(GENESIS_BLOCK_ID, ((0, GENESIS_BLOCK_ID), false))].into();
+        if let Some(anchor) = &cursor {
+            let head = (anchor.height, anchor.application);
+            replay.restore(head, anchor.result.as_ref())?;
+            heads.insert(anchor.wan, (head, anchor.recovery));
+        } else if durable {
+            replay.restore((0, GENESIS_BLOCK_ID), None)?;
+        }
         journal.sync_all()?;
         File::open(&dir)?.sync_all()?;
         File::open(dir.parent().context("journal parent")?)?.sync_all()?;
@@ -104,14 +127,50 @@ impl Replica {
             primary,
             custody: dir,
             journal: Mutex::new(Some(journal)),
+            restored_round,
+            durable,
+            cursor: Mutex::new(cursor),
             replay,
             control: None,
-            heads: Mutex::new([(GENESIS_BLOCK_ID, ((0, GENESIS_BLOCK_ID), false))].into()),
+            heads: Mutex::new(heads),
             offers: Mutex::default(),
             seals: Mutex::default(),
             repair: None,
             missing_wan_parent: Default::default(),
         })
+    }
+    pub fn finalized_cursor(&self) -> Head {
+        self.cursor.lock().unwrap().as_ref().map_or((0, GENESIS_BLOCK_ID), |c| (c.position, c.wan))
+    }
+    pub fn resume_control(&self) -> Result<()> {
+        if let (Some(voter), Some(c)) = (&self.control, self.cursor.lock().unwrap().as_ref()) {
+            voter.committed(c.position, boundary((c.height, c.application)), c.recovery)?;
+        }
+        Ok(())
+    }
+    fn apply_finalized(&self, id: BlockId, position: u64, head: Head, recovery: bool) -> Result<()> {
+        let mut cursor = self.cursor.lock().unwrap();
+        if let Some(old) = cursor.as_ref() {
+            if position < old.position { return Ok(()); }
+            if position == old.position {
+                ensure!(id == old.wan && head == (old.height, old.application) && recovery == old.recovery,
+                    "conflicting finalized checkpoint");
+                return Ok(());
+            }
+        }
+        self.replay.finalized(head)?;
+        if self.durable {
+            let next = custody::Cursor { position, wan: id, height: head.0, application: head.1,
+                recovery, result: self.replay.result(head) };
+            if cursor.as_ref().is_none_or(|old| (old.height, old.application, old.recovery) != (head.0, head.1, recovery)) {
+                next.save(&self.custody)?;
+            }
+            *cursor = Some(next);
+        }
+        if let Some(voter) = &self.control {
+            voter.committed(position, boundary(head), recovery)?;
+        }
+        Ok(())
     }
     pub fn offer(&self, parent: Head, batch: Arc<Batch>) {
         self.offers.lock().unwrap().insert(parent, batch);
@@ -143,6 +202,10 @@ impl Replica {
     fn admit(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> Result<()> {
         let id = tip.block_header.get_id();
         let parent = tip.block_header.get_parent_id();
+        // Native safety clears an old high tip after a QC at or beyond its round.
+        // Apply the same barrier before the adapter can endorse again on restart.
+        ensure!(self.restored_round.is_none_or(|r| tip.block_header.qc.get_round() >= r),
+            "waiting for a native QC covering pre-restart endorsements");
         ensure!(
             tip.block_header.block_body_id == body.get_id(),
             "body mismatch"
@@ -279,9 +342,8 @@ impl Replica {
             }
             let (head, recovery) = heads[&id];
             drop(heads);
-            if let Some(v) = &self.control {
-                self.replay.finalized(head)?;
-                v.committed(block.get_seq_num().0, boundary(head), recovery)?;
+            if self.durable || self.control.is_some() {
+                self.apply_finalized(id, block.get_seq_num().0, head, recovery)?;
             }
         }
         Ok(next)
@@ -293,18 +355,11 @@ impl Replica {
         tc: Option<&TC>,
         proposal: Option<(&Tip, &Body)>,
     ) -> Result<()> {
-        #[derive(RlpEncodable)]
-        struct Entry {
-            id: BlockId,
-            round: Round,
-            tip: Bytes,
-            body: Bytes,
-            timeout: Bytes,
-        }
+        ensure!(self.restored_round.is_none_or(|floor| round > floor), "round already closed before restart");
         let (tip, body) = proposal
             .map(|(t, b)| (alloy_rlp::encode(t).into(), alloy_rlp::encode(b).into()))
             .unwrap_or_default();
-        let entry = Entry {
+        let entry = custody::Entry {
             id,
             round,
             tip,
@@ -339,14 +394,11 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
         matches!(control::split(raw),Ok((_,Some(e))) if e.kind==control::SUCCESSOR && e.head==boundary(head))
     }
     fn finalized(&self, id: BlockId, position: u64) {
-        if let Some(v) = &self.control {
-            if let Some(&(head, recovery)) = self.heads.lock().unwrap().get(&id) {
-                if let Err(e) = self
-                    .replay
-                    .finalized(head)
-                    .and_then(|()| v.committed(position, boundary(head), recovery))
-                {
-                    tracing::error!("cannot apply finalized WAN block: {e:#}");
+        if self.durable || self.control.is_some() {
+            let state = self.heads.lock().unwrap().get(&id).copied();
+            if let Some((head, recovery)) = state {
+                if let Err(err) = self.apply_finalized(id, position, head, recovery) {
+                    tracing::error!("cannot apply finalized WAN block: {err:#}");
                 }
             }
         }
