@@ -63,8 +63,8 @@ fn main() -> Result<()> {
         let bodies = record.batch.map(|b| b.blocks.len()).unwrap_or(0);
         let seal = record.seal.context("expected compact record")?;
         ensure!(bodies == 0, "inline source payload");
-        println!("bytes={} bodies={} count={} source_parent={} source_last={} wan_parent={}",
-            bytes.len(), bodies, seal.count, seal.parent.0, seal.last.0, record.parent.0);
+        println!("bytes={} bodies={} count={} source_parent={} source_last={} wan_parent={} proof_block={} proof_round={}",
+            bytes.len(), bodies, seal.count, seal.parent.0, seal.last.0, record.parent.0, seal.child.get_id().0, seal.child_qc.info.round.0);
         return Ok(());
     }
     let once = a.last().is_some_and(|v| v == "--once");
@@ -235,16 +235,32 @@ fn main() -> Result<()> {
                 ensure!(r.parent == outer.get_parent_id());
                 let source = if let Some(seal) = r.seal {
                     ensure!(!recovery && r.batch.is_none());
-                    let peers = std::env::var("MONAD_STREAM_BLOCK_PEER")?.split(',').map(str::parse).collect::<Result<Vec<_>,_>>()?;
+                    let peers = std::env::var("MONAD_STREAM_BLOCK_PEER")?
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<Result<Vec<_>, _>>()?;
                     let verified = seal.resolve(applied, &primary, |id| {
-                        peers.iter().find_map(|&peer| monad_checkpoint::network::fetch_block(peer, id).ok())
+                        peers
+                            .iter()
+                            .find_map(|&peer| monad_checkpoint::network::fetch_block(peer, id).ok())
                             .with_context(|| format!("WAN custody unavailable for {}", id.0))
                     })?;
                     if applied.0 == 0 {
-                        if let Some(path) = std::env::var_os("MONAD_STREAM_DUMP") { fs::write(path, normal)?; }
+                        if let Some(path) = std::env::var_os("MONAD_STREAM_DUMP") {
+                            fs::write(path, normal)?;
+                        }
                     }
-                    writeln!(out, "COMPACT {} {} {} {} {} {} {}", outer.get_seq_num().0, applied.0+1, applied.0+seal.count,
-                        hex::encode(seal.parent.0.0), hex::encode(seal.last.0.0), normal.len(), verified.blocks.len())?;
+                    writeln!(
+                        out,
+                        "COMPACT {} {} {} {} {} {} {}",
+                        outer.get_seq_num().0,
+                        applied.0 + 1,
+                        applied.0 + seal.count,
+                        hex::encode(seal.parent.0 .0),
+                        hex::encode(seal.last.0 .0),
+                        normal.len(),
+                        verified.blocks.len()
+                    )?;
                     Some(verified)
                 } else {
                     r.batch

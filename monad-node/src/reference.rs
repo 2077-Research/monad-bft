@@ -161,6 +161,7 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
                 },
             )?;
         }
+        crate::checkpoint::follow_finalized(&replica, &node.ledger_path, &node.validators_path)?;
         EthBlockValidator::with_checkpoints(replica)
     } else {
         EthBlockValidator::default()

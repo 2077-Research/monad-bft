@@ -538,36 +538,7 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
                 Ok(next)
             })?;
         }
-        let config = ValidatorsConfig::<Sigs>::read_from_path(wan_validators)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let (epoch, data) = config
-            .validators
-            .first_key_value()
-            .context("empty WAN roster")?;
-        let wan = Roster::new(*epoch, data)?;
-        let ledger = Ledger::new(wan_ledger.canonicalize()?);
-        let target = Arc::downgrade(&replica);
-        thread::Builder::new()
-            .name("checkpoint-catchup".into())
-            .spawn(move || {
-                let mut head = (0, GENESIS_BLOCK_ID);
-                while let Some(target) = target.upgrade() {
-                    let apply = || -> Result<Option<Head>> {
-                        let tip = ledger.read_proposed_head_bft_header()?;
-                        let Some(batch) = monad_checkpoint::ledger::committed(&ledger, head, &tip)?
-                        else {
-                            return Ok(None);
-                        };
-                        Ok(Some(target.learn_finalized(head, &batch, &wan)?))
-                    };
-                    match apply() {
-                        Ok(Some(next)) => head = next,
-                        Ok(None) => (),
-                        Err(e) => tracing::debug!("awaiting certified WAN history: {e:#}"),
-                    }
-                    thread::sleep(Duration::from_millis(20));
-                }
-            })?;
+        follow_finalized(&replica, wan_ledger, wan_validators)?;
         return Ok(replica);
     }
     let offers = dir.join("offers");
@@ -599,4 +570,43 @@ pub fn open(dir: &Path, wan_ledger: &Path, wan_validators: &Path) -> Result<Arc<
             }
         })?;
     Ok(replica)
+}
+
+/// Recover a certified predecessor even when this voter missed its protective vote.
+pub fn follow_finalized(
+    replica: &Arc<Replica>,
+    wan_ledger: &Path,
+    wan_validators: &Path,
+) -> Result<()> {
+    let config = ValidatorsConfig::<Sigs>::read_from_path(wan_validators)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let (epoch, data) = config
+        .validators
+        .first_key_value()
+        .context("empty WAN roster")?;
+    let wan = Roster::new(*epoch, data)?;
+    let ledger = Ledger::new(wan_ledger.canonicalize()?);
+    let target = Arc::downgrade(replica);
+    thread::Builder::new()
+        .name("checkpoint-catchup".into())
+        .spawn(move || {
+            let mut head = (0, GENESIS_BLOCK_ID);
+            while let Some(target) = target.upgrade() {
+                let apply = || -> Result<Option<Head>> {
+                    let tip = ledger.read_proposed_head_bft_header()?;
+                    let Some(batch) = monad_checkpoint::ledger::committed(&ledger, head, &tip)?
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(Some(target.learn_finalized(head, &batch, &wan)?))
+                };
+                match apply() {
+                    Ok(Some(next)) => head = next,
+                    Ok(None) => (),
+                    Err(e) => tracing::debug!("awaiting certified WAN history: {e:#}"),
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        })?;
+    Ok(())
 }
