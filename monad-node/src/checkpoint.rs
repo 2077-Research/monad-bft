@@ -416,6 +416,16 @@ pub fn open(dir: &Path) -> Result<Arc<Replica>> {
         )?);
     }
     let replica = Arc::new(replica);
+    if let Ok(bind) = std::env::var("MONAD_CHECKPOINT_LISTEN") {
+        let target = replica.clone();
+        monad_checkpoint::network::receive(bind.parse()?, move |head, batch| {
+            let next = batch.verify(head, &roster)?;
+            replay.replay(head, &batch.blocks[..batch.count as usize])?;
+            target.offer(head, Arc::new(batch));
+            Ok(next)
+        })?;
+        return Ok(replica);
+    }
     let offers = dir.join("offers");
     let target = Arc::downgrade(&replica);
     thread::Builder::new()

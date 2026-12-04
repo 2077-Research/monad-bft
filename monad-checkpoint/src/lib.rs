@@ -2,6 +2,8 @@
 //! Whole primary proposals and native adjacent-QC proofs for a fixed committee.
 
 pub mod control;
+pub mod ledger;
+pub mod network;
 mod proof;
 use std::{
     collections::BTreeMap,

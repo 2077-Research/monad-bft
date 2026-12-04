@@ -1,4 +1,4 @@
-//! Submitting-client reader for native adjacent-QC proofs, using the file-ledger transport.
+//! Verify native adjacent-QC proofs using either a local ledger or a remote validator.
 use std::{
     collections::VecDeque,
     fs,
@@ -9,53 +9,16 @@ use std::{
 };
 
 use anyhow::{ensure, Context, Result};
-use monad_block_persist::{BlockPersist, FileBlockPersist};
-use monad_checkpoint::{Batch, Block, Head, Header, Record, Roster, Sigs};
+use monad_block_persist::BlockPersist;
+use monad_checkpoint::ledger::{committed, Ledger};
+use monad_checkpoint::{Batch, Block, Record, Roster, Sigs};
 use monad_consensus_types::validator_data::ValidatorsConfig;
-use monad_eth_types::EthExecutionProtocol;
-use monad_secp::SecpSignature;
 use monad_types::GENESIS_BLOCK_ID;
 
-type Ledger = FileBlockPersist<SecpSignature, Sigs, EthExecutionProtocol>;
 fn roster(file: &Path) -> Result<Roster> {
     let v = ValidatorsConfig::<Sigs>::read_from_path(file).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (epoch, data) = v.validators.first_key_value().context("empty roster")?;
     Roster::new(*epoch, data)
-}
-fn committed(store: &Ledger, head: Head, tip: &Header) -> Result<Option<Batch>> {
-    if tip.seq_num.0 <= head.0 + 2 {
-        return Ok(None);
-    }
-    let child = store.read_bft_header(&tip.qc.get_block_id())?;
-    ensure!(
-        child.get_id() == tip.qc.get_block_id(),
-        "broken child commitment"
-    );
-    let Some(tail) = tip.qc.get_committable_id(&child) else {
-        return Ok(None);
-    };
-    let mut cursor = tail;
-    let mut blocks = Vec::new();
-    while cursor != head.1 {
-        let header = store.read_bft_header(&cursor)?;
-        ensure!(
-            header.seq_num.0 > head.0 && header.get_id() == cursor,
-            "wrong header or ancestry"
-        );
-        let body = store.read_bft_body(&header.block_body_id)?;
-        cursor = header.get_parent_id();
-        blocks.push(Block::new(header, body).map_err(|e| anyhow::anyhow!("body ID: {e:?}"))?);
-    }
-    if blocks.is_empty() {
-        return Ok(None);
-    }
-    blocks.reverse();
-    Ok(Some(Batch {
-        count: blocks.len() as u64,
-        blocks,
-        child,
-        child_qc: tip.qc.clone(),
-    }))
 }
 fn report(blocks: &[Block], stage: &str, w: &mut impl Write) -> Result<()> {
     for b in blocks {
@@ -85,6 +48,14 @@ fn report(blocks: &[Block], stage: &str, w: &mut impl Write) -> Result<()> {
 }
 fn main() -> Result<()> {
     let mut a: Vec<_> = std::env::args().skip(1).collect();
+    if a.first().is_some_and(|v| v == "serve") {
+        ensure!(a.len() == 3, "serve ledger listen-address");
+        let ledger = Ledger::new(Path::new(&a[1]).canonicalize()?);
+        monad_checkpoint::network::serve_proofs(ledger, a[2].parse()?)?;
+        loop {
+            thread::park();
+        }
+    }
     let once = a.last().is_some_and(|v| v == "--once");
     if once {
         a.pop();
@@ -95,7 +66,12 @@ fn main() -> Result<()> {
     );
     let mode = &a[0];
     let fault_trace = std::env::var_os("MONAD_CHECKPOINT_FAULT_TRACE").is_some();
-    let store = Ledger::new(PathBuf::from(&a[1]).canonicalize()?);
+    let peer = a[1].strip_prefix("tcp://").map(str::parse).transpose()?;
+    let store = if peer.is_none() {
+        Some(Ledger::new(PathBuf::from(&a[1]).canonicalize()?))
+    } else {
+        None
+    };
     let local = roster(Path::new(&a[2]))?;
     let primary = roster(Path::new(&a[3]))?;
     let k: usize = a[4].parse()?;
@@ -111,32 +87,40 @@ fn main() -> Result<()> {
     let mut previous = GENESIS_BLOCK_ID;
     let mut out = io::BufWriter::new(io::stdout().lock());
     loop {
-        let tip = match store.read_proposed_head_bft_header() {
-            Ok(h) => h,
-            Err(e) if once => return Err(e.into()),
-            Err(_) => {
-                thread::sleep(Duration::from_millis(2));
-                continue;
-            }
+        let got = if let Some(peer) = peer {
+            monad_checkpoint::network::fetch_proof(peer, head)
+        } else {
+            let store = store.as_ref().expect("local ledger");
+            store
+                .read_proposed_head_bft_header()
+                .map_err(anyhow::Error::from)
+                .and_then(|tip| {
+                    if tip.get_id() == previous {
+                        return Ok(None);
+                    }
+                    let result = committed(store, head, &tip)?;
+                    previous = tip.get_id();
+                    Ok(result)
+                })
         };
-        if tip.get_id() == previous {
-            thread::sleep(Duration::from_millis(2));
-            continue;
-        }
-        let got = match committed(&store, head, &tip) {
+        let got = match got {
             Err(e) if !once && e.downcast_ref::<io::Error>().is_some() => {
-                thread::sleep(Duration::from_millis(2));
+                thread::sleep(Duration::from_millis(10));
                 continue;
             }
             other => other?,
         };
-        previous = tip.get_id();
         let Some(batch) = got else {
             if once {
                 return Ok(());
             }
+            thread::sleep(Duration::from_millis(5));
             continue;
         };
+        ensure!(
+            batch.count == batch.blocks.len() as u64,
+            "partial native proof"
+        );
         head = batch.verify(head, &local)?;
         if mode == "hard" {
             for outer in batch.blocks {
@@ -251,7 +235,7 @@ fn main() -> Result<()> {
             }
         } else {
             report(&batch.blocks, mode, &mut out)?;
-            if mode == "primary" {
+            if mode == "primary" && offers != Path::new("-") {
                 pending.extend(batch.blocks);
                 while pending.len() >= k {
                     let parent = pending[0].get_parent_id();

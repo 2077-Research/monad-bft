@@ -253,6 +253,14 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
         }
     });
 
+    if let Ok(peers) = std::env::var("MONAD_CHECKPOINT_PEERS") {
+        let start = || -> anyhow::Result<()> {
+            let peers = peers.split(',').map(str::parse).collect::<Result<Vec<_>, _>>()?;
+            let count = std::env::var("MONAD_CHECKPOINT_BLOCKS")?.parse()?;
+            monad_checkpoint::network::push(&node_state.ledger_path.canonicalize()?, &peers, count)
+        };
+        start().map_err(|e| tracing::error!("cannot start checkpoint push: {e:#}"))?;
+    }
     let mut executor = ParentExecutor {
         metrics: Default::default(),
         router,

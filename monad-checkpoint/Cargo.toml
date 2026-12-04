@@ -11,6 +11,7 @@ blst.workspace = true
 bytes.workspace = true
 hex.workspace = true
 libc.workspace = true
+monad-block-persist.workspace = true
 monad-bls.workspace = true
 monad-consensus.workspace = true
 monad-consensus-types.workspace = true
@@ -20,6 +21,3 @@ monad-secp.workspace = true
 monad-types.workspace = true
 monad-validator.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-monad-block-persist.workspace = true
