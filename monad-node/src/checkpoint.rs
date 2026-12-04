@@ -603,7 +603,7 @@ pub fn follow_finalized(
         .spawn(move || {
             let mut head = (0, GENESIS_BLOCK_ID);
             while let Some(target) = target.upgrade() {
-                let apply = || -> Result<Option<Head>> {
+                let mut apply = || -> Result<Option<Head>> {
                     if target.needs_wan_history() {
                         if let Some(peer) = remote.next() {
                             if let Ok(Some(batch)) =
