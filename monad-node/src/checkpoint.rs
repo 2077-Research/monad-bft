@@ -586,6 +586,17 @@ pub fn follow_finalized(
         .context("empty WAN roster")?;
     let wan = Roster::new(*epoch, data)?;
     let ledger = Ledger::new(wan_ledger.canonicalize()?);
+    let peers = std::env::var("MONAD_CHECKPOINT_PROOF_PEERS")
+        .ok()
+        .map(|peers| {
+            peers
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut remote = peers.into_iter().cycle();
     let target = Arc::downgrade(replica);
     thread::Builder::new()
         .name("checkpoint-catchup".into())
@@ -593,6 +604,15 @@ pub fn follow_finalized(
             let mut head = (0, GENESIS_BLOCK_ID);
             while let Some(target) = target.upgrade() {
                 let apply = || -> Result<Option<Head>> {
+                    if target.needs_wan_history() {
+                        if let Some(peer) = remote.next() {
+                            if let Ok(Some(batch)) =
+                                monad_checkpoint::network::fetch_proof(peer, head)
+                            {
+                                return Ok(Some(target.learn_finalized(head, &batch, &wan)?));
+                            }
+                        }
+                    }
                     let tip = ledger.read_proposed_head_bft_header()?;
                     let Some(batch) = monad_checkpoint::ledger::committed(&ledger, head, &tip)?
                     else {

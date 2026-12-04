@@ -77,8 +77,17 @@ fn main() -> Result<()> {
     );
     let mode = &a[0];
     let fault_trace = std::env::var_os("MONAD_CHECKPOINT_FAULT_TRACE").is_some();
-    let peer = a[1].strip_prefix("tcp://").map(str::parse).transpose()?;
-    let store = if peer.is_none() {
+    let peers = a[1]
+        .strip_prefix("tcp://")
+        .map(|list| {
+            list.split(',')
+                .map(str::parse)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let mut next_peer = peers.iter().copied().cycle();
+    let store = if peers.is_empty() {
         Some(Ledger::new(PathBuf::from(&a[1]).canonicalize()?))
     } else {
         None
@@ -98,7 +107,7 @@ fn main() -> Result<()> {
     let mut previous = GENESIS_BLOCK_ID;
     let mut out = io::BufWriter::new(io::stdout().lock());
     loop {
-        let got = if let Some(peer) = peer {
+        let got = if let Some(peer) = next_peer.next() {
             monad_checkpoint::network::fetch_proof(peer, head)
         } else {
             let store = store.as_ref().expect("local ledger");

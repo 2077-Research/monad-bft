@@ -91,6 +91,7 @@ pub struct Replica {
     offers: Mutex<BTreeMap<Head, Arc<Batch>>>,
     seals: Mutex<BTreeMap<Head, Seal>>,
     pub repair: Option<store::Repair>,
+    missing_wan_parent: std::sync::atomic::AtomicBool,
 }
 impl Replica {
     pub fn new(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>) -> Result<Self> {
@@ -109,6 +110,7 @@ impl Replica {
             offers: Mutex::default(),
             seals: Mutex::default(),
             repair: None,
+            missing_wan_parent: Default::default(),
         })
     }
     pub fn offer(&self, parent: Head, batch: Arc<Batch>) {
@@ -134,6 +136,10 @@ impl Replica {
         Ok(batch)
     }
 
+    pub fn needs_wan_history(&self) -> bool {
+        self.missing_wan_parent
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
     fn admit(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> Result<()> {
         let id = tip.block_header.get_id();
         let parent = tip.block_header.get_parent_id();
@@ -146,9 +152,11 @@ impl Replica {
             let state = self.transition(
                 &tip.block_header,
                 body,
-                *heads
-                    .get(&parent)
-                    .context("missing verified WAN predecessor")?,
+                *heads.get(&parent).ok_or_else(|| {
+                    self.missing_wan_parent
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    anyhow::anyhow!("missing verified WAN predecessor")
+                })?,
             )?;
             self.record_vote(id, round, tc, Some((tip, body)))?;
             heads.insert(id, state);
@@ -396,8 +404,11 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
     fn protect(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> bool {
         let decision = self.admit(tip, body, round, tc);
         if tracing::enabled!(target: "collision_stream", tracing::Level::DEBUG) {
-            let seal = body.checkpoint().and_then(|raw| control::split(raw).ok())
-                .and_then(|(normal, _)| alloy_rlp::decode_exact::<Record>(normal).ok()).and_then(|r| r.seal);
+            let seal = body
+                .checkpoint()
+                .and_then(|raw| control::split(raw).ok())
+                .and_then(|(normal, _)| alloy_rlp::decode_exact::<Record>(normal).ok())
+                .and_then(|r| r.seal);
             if let Some(seal) = seal {
                 tracing::debug!(target: "collision_stream", event="protect", round=round.0, id=%tip.block_header.get_id().0,
                     last=%seal.last.0, count=seal.count, accepted=decision.is_ok(), reason=?decision.as_ref().err());
