@@ -408,12 +408,14 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
 
     let mut last_ledger_tip: Option<SeqNum> = None;
 
+    let checkpoint_dir = std::env::var_os("MONAD_CHECKPOINT_DIR");
+    let checkpoint_ready = checkpoint_dir.as_ref().map(|_| std::sync::Arc::new(tokio::sync::Notify::new()));
     let builder = MonadStateBuilder {
         validator_set_factory: ValidatorSetFactory::default(),
         leader_election,
-        block_validator: match std::env::var_os("MONAD_CHECKPOINT_DIR") {
-            Some(dir) => EthBlockValidator::with_checkpoints(
-                checkpoint::open(std::path::Path::new(&dir), &wan_ledger, &wan_validators, node_state.chain_config)
+        block_validator: match checkpoint_dir.zip(checkpoint_ready.as_ref()) {
+            Some((dir, ready)) => EthBlockValidator::with_checkpoints(
+                checkpoint::open(std::path::Path::new(&dir), &wan_ledger, &wan_validators, node_state.chain_config, ready.clone())
                     .map_err(|err| tracing::error!("checkpoint startup: {err:#}"))?,
             ),
             None => EthBlockValidator::default(),
@@ -614,7 +616,15 @@ async fn run(node_state: NodeState) -> Result<(), ()> {
                     );
                 }
             }
-            event = executor.next().instrument(ledger_span.clone()) => {
+            event = async {
+                let Some(checkpoint_ready) = &checkpoint_ready else { return executor.next().await };
+                tokio::select! {
+                    event = executor.next() => event,
+                    _ = checkpoint_ready.notified() => Some(MonadEvent::ConsensusEvent(
+                        monad_executor_glue::ConsensusEvent::CheckpointReady,
+                    )),
+                }
+            }.instrument(ledger_span.clone()) => {
                 let Some(event) = event else {
                     event!(Level::ERROR, "parent executor returned none!");
                     return Err(());

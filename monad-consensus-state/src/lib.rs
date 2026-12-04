@@ -95,6 +95,8 @@ where
     /// Outgoing prepared votes to send to next leader
     scheduled_vote: Option<OutgoingVoteStatus>,
 
+    /// The current proposal may be coherent before the private execution client finishes.
+    checkpoint_vote: Option<(Round, Option<TimeoutCertificate<ST, SCT, EPT>>, ConsensusTip<ST, SCT, EPT>)>,
     safety: Safety<ST, SCT, EPT>,
 
     /// Tracks and updates the current round
@@ -124,6 +126,7 @@ where
             && self.vote_state.eq(&other.vote_state)
             && self.no_endorsement_state.eq(&other.no_endorsement_state)
             && self.scheduled_vote.eq(&other.scheduled_vote)
+            && self.checkpoint_vote.eq(&other.checkpoint_vote)
             && self.safety.eq(&other.safety)
             && self.pacemaker.eq(&other.pacemaker)
             && self.block_sync_requests.eq(&other.block_sync_requests)
@@ -286,6 +289,7 @@ where
         ConsensusState {
             pending_block_tree: BlockTree::new(root),
             scheduled_vote: None,
+            checkpoint_vote: None,
             vote_state: VoteState::new(pacemaker.get_current_round()),
             no_endorsement_state: NoEndorsementState::new(pacemaker.get_current_round()),
             pacemaker,
@@ -1642,6 +1646,17 @@ where
         }
     }
 
+    pub fn handle_checkpoint_ready(
+        &mut self,
+    ) -> Vec<ConsensusCommand<ST, SCT, EPT, BPT, ESRT, CCT, CRT>> {
+        match self.consensus.checkpoint_vote.take() {
+            Some((round, tc, tip)) if round == self.consensus.pacemaker.get_current_round() => {
+                self.try_vote(tc, tip)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     #[must_use]
     fn try_vote(
         &mut self,
@@ -1732,14 +1747,19 @@ where
             if !policy.has_predecessor(parent) {
                 let Some(path) = self.consensus.pending_block_tree.get_blocks_on_path_from_root(&parent) else { return cmds };
                 for ancestor in path {
-                    if !policy.retain_predecessor(ancestor) { return cmds; }
+                    if !policy.retain_predecessor(ancestor) {
+                        self.consensus.checkpoint_vote = Some((proposal_round, last_round_tc, tip));
+                        return cmds;
+                    }
                 }
             }
             if !policy.protect(&tip, block.body(), proposal_round, last_round_tc.as_ref()) {
-                warn!("WAN checkpoint did not pass custody and replay");
+                self.consensus.checkpoint_vote = Some((proposal_round, last_round_tc, tip));
+                debug!("WAN checkpoint awaiting custody or execution");
                 return cmds;
             }
         }
+        self.consensus.checkpoint_vote = None;
         self.consensus
             .safety
             .vote(proposal_round, last_round_tc_tip, tip.clone());

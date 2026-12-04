@@ -973,6 +973,8 @@ where
     },
     #[wal(enable)]
     SendVote(Round),
+    #[wal(enable)]
+    CheckpointReady,
 }
 
 impl<ST, SCT, EPT> Encodable for ConsensusEvent<ST, SCT, EPT>
@@ -1001,6 +1003,7 @@ where
                 let enc: [&dyn Encodable; 3] = [&3u8, &range, &blocks];
                 encode_list::<_, dyn Encodable>(&enc, out);
             }
+            Self::CheckpointReady => encode_list::<_, u8>(&[5u8], out),
             Self::SendVote(round) => {
                 let enc: [&dyn Encodable; 2] = [&4u8, &round];
                 encode_list::<_, dyn Encodable>(&enc, out);
@@ -1041,6 +1044,7 @@ where
                 })
             }
             4 => Ok(Self::SendVote(Round::decode(&mut payload)?)),
+            5 if payload.is_empty() => Ok(Self::CheckpointReady),
             _ => Err(alloy_rlp::Error::Custom(
                 "failed to decode unknown ConsensusEvent",
             )),
@@ -1075,6 +1079,7 @@ where
                 .field("block_range", block_range)
                 .field("full_blocks", full_blocks)
                 .finish(),
+            ConsensusEvent::CheckpointReady => f.write_str("CheckpointReady"),
             ConsensusEvent::SendVote(round) => {
                 f.debug_struct("SendVote").field("round", round).finish()
             }

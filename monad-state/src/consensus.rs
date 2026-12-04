@@ -316,6 +316,7 @@ where
                 block_range,
                 full_blocks,
             } => consensus.handle_block_sync(block_range, full_blocks),
+            ConsensusEvent::CheckpointReady => consensus.handle_checkpoint_ready(),
             ConsensusEvent::SendVote(round) => consensus.handle_vote_timer(round),
         };
         self.filter_cmds(consensus_cmds.into_iter())

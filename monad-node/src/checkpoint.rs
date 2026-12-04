@@ -84,6 +84,7 @@ struct Execution {
     ids: BTreeMap<u64, monad_types::BlockId>,
     verify: mpsc::SyncSender<Query>,
     headers: PathBuf,
+    proposed: Option<Head>,
     inputs: PathBuf,
     pending: Option<(Head, monad_checkpoint::Body)>,
     recovery_enabled: bool,
@@ -115,6 +116,7 @@ impl Replay for NativeReplay {
         }
         if new_tip.0 > prior {
             e.ledger.update_proposed_head(&last.get_id())?;
+            e.proposed = Some((new_tip.0, last.get_id()));
             if !e.recovery_enabled {
                 e.ledger.update_finalized_head(&last.get_id())?;
             }
@@ -133,7 +135,7 @@ impl Replay for NativeReplay {
                 tip: new_tip,
                 proposal: (e.recovery_enabled && new_tip.0 > e.finalized.0)
                     .then_some(last.get_id()),
-                wait: false,
+                recovery: false,
                 expected,
                 reply,
             }))
@@ -188,18 +190,21 @@ impl Replay for NativeReplay {
             }
             anyhow::bail!("native execution rejected recovery block");
         }
-        let path = e.headers.join(hex::encode(head.1 .0 .0));
-        let tmp = path.with_extension("writing");
-        fs::write(&tmp, &raw)?;
-        fs::rename(tmp, path)?;
-        e.ledger.write_bft_body(body)?;
-        e.ledger.update_proposed_head(&head.1)?;
+        if e.proposed != Some(head) {
+            let path = e.headers.join(hex::encode(head.1 .0 .0));
+            let tmp = path.with_extension("writing");
+            fs::write(&tmp, &raw)?;
+            fs::rename(tmp, path)?;
+            e.ledger.write_bft_body(body)?;
+            e.ledger.update_proposed_head(&head.1)?;
+            e.proposed = Some(head);
+        }
         let (reply, outcome) = mpsc::sync_channel(1);
         e.verify
             .send(Query::Header(Verify {
                 tip: SeqNum(head.0),
                 proposal: Some(head.1),
-                wait: true,
+                recovery: true,
                 expected: vec![],
                 reply,
             }))
@@ -243,14 +248,19 @@ enum Query {
 struct Verify {
     tip: SeqNum,
     proposal: Option<monad_types::BlockId>,
-    wait: bool,
+    recovery: bool,
     expected: Vec<(Option<monad_types::BlockId>, EthHeader)>,
     reply: mpsc::SyncSender<Result<EthHeader>>,
 }
 
 // The native TrieDB library permits exactly one AsyncIO instance on a thread.
 // The consensus thread already owns the WAN execution reader.
-fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Query>> {
+fn execution_reader(
+    path: PathBuf,
+    genesis: String,
+    rejected: PathBuf,
+    wake: Arc<tokio::sync::Notify>,
+) -> Result<mpsc::SyncSender<Query>> {
     let (send, requests) = mpsc::sync_channel::<Query>(0);
     let (ready, initialized) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -278,32 +288,51 @@ fn execution_reader(path: PathBuf, genesis: String) -> Result<mpsc::SyncSender<Q
             if ready.send(Ok(())).is_err() {
                 return;
             }
-            for request in requests {
-                let Verify {
+            let read = |tip: SeqNum, proposal: Option<monad_types::BlockId>| match proposal {
+                Some(id) => db.get_proposed_eth_header(&id, &tip),
+                None => db.get_finalized_eth_header(&tip),
+            };
+            // The primary replay and the recovery proposal each have a single
+            // private-ledger tip. Wake consensus when its outstanding read can finish.
+            let mut watches = [None, None];
+            loop {
+                for (kind, watch) in watches.iter_mut().enumerate() {
+                    if let Some((tip, proposal)) = *watch {
+                        if read(tip, proposal).is_some()
+                            || (kind == 1
+                                && proposal.is_some_and(|id| {
+                                    rejected
+                                        .join(tip.0.to_string())
+                                        .join(hex::encode(id.0 .0))
+                                        .exists()
+                                }))
+                        {
+                            *watch = None;
+                            wake.notify_one();
+                        }
+                    }
+                }
+                let request = if watches.iter().any(Option::is_some) {
+                    match requests.recv_timeout(Duration::from_millis(2)) {
+                        Ok(request) => request,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                } else {
+                    let Ok(request) = requests.recv() else { break };
+                    request
+                };
+                let Query::Header(Verify {
                     tip,
                     proposal,
-                    wait,
+                    recovery,
                     expected,
                     reply,
-                } = match request {
-                    Query::Header(request) => request,
-                };
-                let verify = || -> Result<EthHeader> {
-                    let start = std::time::Instant::now();
-                    let executed = loop {
-                        let result = if let Some(id) = proposal {
-                            db.get_proposed_eth_header(&id, &tip)
-                        } else {
-                            db.get_finalized_eth_header(&tip)
-                        };
-                        if let Some(h) = result {
-                            break h;
-                        }
-                        ensure!(
-                            wait && start.elapsed() < Duration::from_millis(450),
-                            "awaiting native execution"
-                        );
-                        thread::sleep(Duration::from_millis(1));
+                }) = request;
+                let mut verify = || -> Result<EthHeader> {
+                    let Some(executed) = read(tip, proposal) else {
+                        watches[usize::from(recovery)] = Some((tip, proposal));
+                        anyhow::bail!("awaiting native execution");
                     };
                     ensure!(executed.0.number == tip.0, "wrong native execution height");
                     for (id, header) in expected {
@@ -335,6 +364,7 @@ pub fn open(
     wan_ledger: &Path,
     wan_validators: &Path,
     chain: MonadChainConfig,
+    wake: Arc<tokio::sync::Notify>,
 ) -> Result<Arc<Replica>> {
     let config = ValidatorsConfig::<Sigs>::read_from_path(dir.join("validators.toml"))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -345,7 +375,7 @@ pub fn open(
     let roster = Arc::new(Roster::new(*epoch, data)?);
     let db = dir.join("test.db");
     let genesis = fs::read_to_string(dir.join("genesis-root"))?;
-    let verify = execution_reader(db, genesis)?;
+    let verify = execution_reader(db, genesis, dir.join("ledger/rejected"), wake)?;
     let timeout = std::env::var("COLLISION_STALL_MS")
         .ok()
         .map(|v| v.parse::<u64>())
@@ -358,6 +388,7 @@ pub fn open(
         ids: [(0, GENESIS_BLOCK_ID)].into(),
         inputs: dir.join("recovery-inputs"),
         pending: None,
+        proposed: None,
         headers: dir.join("ledger/headers"),
         finalized: (0, GENESIS_BLOCK_ID),
         results: BTreeMap::new(),
