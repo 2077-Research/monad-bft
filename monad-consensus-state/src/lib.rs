@@ -1728,6 +1728,13 @@ where
             else {
                 return cmds;
             };
+            let parent = tip.block_header.get_parent_id();
+            if !policy.has_predecessor(parent) {
+                let Some(path) = self.consensus.pending_block_tree.get_blocks_on_path_from_root(&parent) else { return cmds };
+                for ancestor in path {
+                    if !policy.retain_predecessor(ancestor) { return cmds; }
+                }
+            }
             if !policy.protect(&tip, block.body(), proposal_round, last_round_tc.as_ref()) {
                 warn!("WAN checkpoint did not pass custody and replay");
                 return cmds;

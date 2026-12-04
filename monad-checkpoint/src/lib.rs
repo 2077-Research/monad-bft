@@ -401,6 +401,38 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
         })
         .into()
     }
+    fn has_predecessor(&self, id: BlockId) -> bool {
+        self.heads.lock().unwrap().contains_key(&id)
+    }
+    fn retain_predecessor(&self, block: &Block) -> bool {
+        let learn = || -> Result<()> {
+            let mut heads = self.heads.lock().unwrap();
+            let id = block.get_id();
+            if heads.contains_key(&id) {
+                return Ok(());
+            }
+            let parent = heads.get(&block.get_parent_id()).copied().ok_or_else(|| {
+                self.missing_wan_parent
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                anyhow::anyhow!("missing finalized WAN root")
+            })?;
+            let state = self.transition(block.header(), block.body(), parent)?;
+            let mut file = File::create(
+                self.custody
+                    .join(format!("ancestor-{}", hex::encode(id.0 .0))),
+            )?;
+            file.write_all(&alloy_rlp::encode(block))?;
+            file.sync_all()?;
+            File::open(&self.custody)?.sync_all()?;
+            heads.insert(id, state);
+            Ok(())
+        };
+        if let Err(e) = learn() {
+            tracing::debug!("cannot retain WAN predecessor: {e:#}");
+            return false;
+        }
+        true
+    }
     fn protect(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> bool {
         let decision = self.admit(tip, body, round, tc);
         if tracing::enabled!(target: "collision_stream", tracing::Level::DEBUG) {

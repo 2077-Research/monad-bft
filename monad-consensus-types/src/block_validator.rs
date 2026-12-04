@@ -51,6 +51,8 @@ where
         body: &ConsensusBlockBody<EPT>,
     ) -> bool;
     fn finalized(&self, id: monad_types::BlockId, height: u64);
+    fn has_predecessor(&self, id: monad_types::BlockId) -> bool;
+    fn retain_predecessor(&self, block: &ConsensusFullBlock<ST, SCT, EPT>) -> bool;
     fn protect(
         &self,
         tip: &crate::tip::ConsensusTip<ST, SCT, EPT>,

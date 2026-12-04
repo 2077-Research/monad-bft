@@ -30,6 +30,15 @@ pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repa
     let wan = PathBuf::from(std::env::var_os("MONAD_STREAM_WAN").context("stream WAN roster")?);
     let store = monad_checkpoint::store::Store::open(&dir.join("blocks"))?;
     let sink = store.clone();
+    let (stage, blocks) = mpsc::sync_channel::<Block>(32);
+    thread::Builder::new().name("stream-custody".into()).spawn(move || {
+        for block in blocks {
+            match sink.retain(&block) {
+                Ok(()) => tracing::debug!(target: "collision_stream", event="streamed", height=block.get_seq_num().0, round=block.get_block_round().0, id=%block.get_id().0),
+                Err(error) => tracing::error!(%error, "cannot retain streamed block"),
+            }
+        }
+    })?;
     let withhold = std::env::var_os("MONAD_TEST_WITHHOLD_SECOND").is_some();
     monad_raptorcast::stream::receive::<SecpSignature>(
         bind,
@@ -51,11 +60,9 @@ pub fn receive_blocks(dir: &Path) -> Result<Option<monad_checkpoint::store::Repa
                     tracing::debug!(target: "collision_stream", event="withheld", height=2, id=%block.get_id().0);
                     return;
                 }
-                match sink.retain(&block) {
-                    Ok(()) => {
-                        tracing::debug!(target: "collision_stream", event="streamed", height=block.get_seq_num().0, round=block.get_block_round().0, id=%block.get_id().0)
-                    }
-                    Err(error) => tracing::error!(%error, "cannot retain streamed block"),
+                tracing::debug!(target: "collision_stream", event="received", height=block.get_seq_num().0, round=block.get_block_round().0, id=%block.get_id().0);
+                if stage.try_send(block).is_err() {
+                    tracing::warn!("block custody queue full or stopped");
                 }
             }
         },
