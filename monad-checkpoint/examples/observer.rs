@@ -84,7 +84,11 @@ fn report(blocks: &[Block], stage: &str, w: &mut impl Write) -> Result<()> {
     Ok(())
 }
 fn main() -> Result<()> {
-    let a: Vec<_> = std::env::args().skip(1).collect();
+    let mut a: Vec<_> = std::env::args().skip(1).collect();
+    let once = a.last().is_some_and(|v| v == "--once");
+    if once {
+        a.pop();
+    }
     ensure!(
         a.len() == 6,
         "mode ledger roster primary-roster batch-size offers-dir"
@@ -104,6 +108,7 @@ fn main() -> Result<()> {
     loop {
         let tip = match store.read_proposed_head_bft_header() {
             Ok(h) => h,
+            Err(e) if once => return Err(e.into()),
             Err(_) => {
                 thread::sleep(Duration::from_millis(2));
                 continue;
@@ -114,14 +119,19 @@ fn main() -> Result<()> {
             continue;
         }
         let got = match committed(&store, head, &tip) {
-            Err(e) if e.downcast_ref::<io::Error>().is_some() => {
+            Err(e) if !once && e.downcast_ref::<io::Error>().is_some() => {
                 thread::sleep(Duration::from_millis(2));
                 continue;
             }
             other => other?,
         };
         previous = tip.get_id();
-        let Some(batch) = got else { continue };
+        let Some(batch) = got else {
+            if once {
+                return Ok(());
+            }
+            continue;
+        };
         head = batch.verify(head, &local)?;
         if mode == "hard" {
             for outer in batch.blocks {
@@ -164,5 +174,8 @@ fn main() -> Result<()> {
             }
         }
         out.flush()?;
+        if once {
+            return Ok(());
+        }
     }
 }
