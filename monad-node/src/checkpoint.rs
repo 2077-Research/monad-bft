@@ -597,6 +597,7 @@ pub fn open(
         dir.join("custody"),
         Box::new(Shared(replay.clone())),
     )?;
+    replica.wan_ledger = Some(Ledger::new(wan_ledger.canonicalize()?));
     replica.repair = receive_blocks(dir)?;
     if let Some(timeout) = timeout {
         let index: usize = std::env::var("COLLISION_VOTER")?.parse()?;
@@ -743,6 +744,14 @@ pub fn follow_finalized(
         .spawn(move || {
             while let Some(target) = target.upgrade() {
                 let mut apply = || -> Result<Option<Head>> {
+                    let local = ledger.read_proposed_head_bft_header().ok().and_then(|tip| {
+                        monad_checkpoint::ledger::committed(&ledger, head, &tip)
+                            .ok()
+                            .flatten()
+                    });
+                    if let Some(batch) = local {
+                        return Ok(Some(target.learn_finalized(head, &batch, &wan)?));
+                    }
                     if target.needs_wan_history() {
                         if let Some(peer) = remote.next() {
                             if let Ok(Some(batch)) =
@@ -752,12 +761,7 @@ pub fn follow_finalized(
                             }
                         }
                     }
-                    let tip = ledger.read_proposed_head_bft_header()?;
-                    let Some(batch) = monad_checkpoint::ledger::committed(&ledger, head, &tip)?
-                    else {
-                        return Ok(None);
-                    };
-                    Ok(Some(target.learn_finalized(head, &batch, &wan)?))
+                    Ok(None)
                 };
                 match apply() {
                     Ok(Some(next)) => head = next,

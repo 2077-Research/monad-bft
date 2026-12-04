@@ -98,6 +98,7 @@ pub struct Replica {
     offers: Mutex<BTreeMap<Head, Arc<Batch>>>,
     seals: Mutex<BTreeMap<Head, Seal>>,
     pub repair: Option<store::Repair>,
+    pub wan_ledger: Option<ledger::Ledger>,
     missing_wan_parent: std::sync::atomic::AtomicBool,
 }
 impl Replica {
@@ -136,6 +137,7 @@ impl Replica {
             offers: Mutex::default(),
             seals: Mutex::default(),
             repair: None,
+            wan_ledger: None,
             missing_wan_parent: Default::default(),
         })
     }
@@ -199,6 +201,38 @@ impl Replica {
         self.missing_wan_parent
             .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
+    fn load_wan_parent(&self, heads: &mut BTreeMap<BlockId, (Head, bool)>, mut id: BlockId, mut child_height: u64) -> Result<()> {
+        if heads.contains_key(&id) { return Ok(()); }
+        self.missing_wan_parent.store(true, std::sync::atomic::Ordering::Relaxed);
+        let ledger = self.wan_ledger.as_ref().context("missing finalized WAN root")?;
+        let (floor, _) = self.finalized_cursor();
+        let mut missing = Vec::new();
+        while !heads.contains_key(&id) {
+            ensure!(child_height > floor, "WAN ancestry conflicts with the finalized root");
+            let ancestor = ledger::block(ledger, id)?;
+            ensure!(ancestor.get_seq_num().0.checked_add(1) == Some(child_height), "invalid WAN ancestor height");
+            child_height = ancestor.get_seq_num().0;
+            id = ancestor.get_parent_id();
+            missing.push(ancestor);
+        }
+        let mut state = heads[&id];
+        // The coherent native proposal binds each ancestor by hash. This installs
+        // provisional state for a protective vote. WAN finality advances separately.
+        for block in missing.iter().rev() {
+            state = self.retain_block(block, state)?;
+            heads.insert(block.get_id(), state);
+        }
+        Ok(())
+    }
+    fn retain_block(&self, block: &Block, parent: (Head, bool)) -> Result<(Head, bool)> {
+        let state = self.transition(block.header(), block.body(), parent)?;
+        let path = self.custody.join(format!("ancestor-{}", hex::encode(block.get_id().0 .0)));
+        let mut file = File::create(path)?;
+        file.write_all(&alloy_rlp::encode(block))?;
+        file.sync_all()?;
+        File::open(&self.custody)?.sync_all()?;
+        Ok(state)
+    }
     fn admit(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> Result<()> {
         let id = tip.block_header.get_id();
         let parent = tip.block_header.get_parent_id();
@@ -212,15 +246,8 @@ impl Replica {
         );
         let mut heads = self.heads.lock().unwrap();
         if !heads.contains_key(&id) {
-            let state = self.transition(
-                &tip.block_header,
-                body,
-                *heads.get(&parent).ok_or_else(|| {
-                    self.missing_wan_parent
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    anyhow::anyhow!("missing verified WAN predecessor")
-                })?,
-            )?;
+            self.load_wan_parent(&mut heads, parent, tip.block_header.seq_num.0)?;
+            let state = self.transition(&tip.block_header, body, heads[&parent])?;
             self.record_vote(id, round, tc, Some((tip, body)))?;
             heads.insert(id, state);
             return Ok(());
@@ -460,24 +487,11 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
     fn retain_predecessor(&self, block: &Block) -> bool {
         let learn = || -> Result<()> {
             let mut heads = self.heads.lock().unwrap();
-            let id = block.get_id();
-            if heads.contains_key(&id) {
-                return Ok(());
-            }
-            let parent = heads.get(&block.get_parent_id()).copied().ok_or_else(|| {
-                self.missing_wan_parent
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                anyhow::anyhow!("missing finalized WAN root")
-            })?;
-            let state = self.transition(block.header(), block.body(), parent)?;
-            let mut file = File::create(
-                self.custody
-                    .join(format!("ancestor-{}", hex::encode(id.0 .0))),
-            )?;
-            file.write_all(&alloy_rlp::encode(block))?;
-            file.sync_all()?;
-            File::open(&self.custody)?.sync_all()?;
-            heads.insert(id, state);
+            if heads.contains_key(&block.get_id()) { return Ok(()); }
+            let parent = block.get_parent_id();
+            self.load_wan_parent(&mut heads, parent, block.get_seq_num().0)?;
+            let state = self.retain_block(block, heads[&parent])?;
+            heads.insert(block.get_id(), state);
             Ok(())
         };
         if let Err(e) = learn() {
