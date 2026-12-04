@@ -2,23 +2,24 @@
 //! Whole primary proposals and native adjacent-QC proofs for a fixed committee.
 
 mod proof;
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
 use alloy_rlp::{RlpDecodable, RlpEncodable};
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
 use monad_consensus_types::{
     block_validator::CheckpointPolicy, timeout::TimeoutCertificate, tip::ConsensusTip,
 };
 use monad_eth_types::EthExecutionProtocol;
 use monad_secp::SecpSignature;
-use monad_types::{BlockId, GENESIS_BLOCK_ID, Round};
+use monad_types::{BlockId, Round, GENESIS_BLOCK_ID};
 pub use proof::{Batch, Block, Body, Head, Header, Roster, Sigs};
-use std::{
-    collections::BTreeMap,
-    fs::{self, File},
-    io::{self, Write},
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
 pub type Tip = ConsensusTip<SecpSignature, Sigs, EthExecutionProtocol>;
 type TC = TimeoutCertificate<SecpSignature, Sigs, EthExecutionProtocol>;
 
@@ -51,7 +52,7 @@ impl Replay for ReferenceReplay {
 
 pub struct Replica {
     primary: Arc<Roster>,
-    dir: PathBuf,
+    journal: Mutex<Option<File>>,
     replay: Box<dyn Replay>,
     heads: Mutex<BTreeMap<BlockId, Head>>,
     offers: Mutex<BTreeMap<Head, Arc<Batch>>>,
@@ -59,9 +60,13 @@ pub struct Replica {
 impl Replica {
     pub fn new(primary: Arc<Roster>, dir: PathBuf, replay: Box<dyn Replay>) -> Result<Self> {
         fs::create_dir(&dir)?;
+        let journal = File::create_new(dir.join("votes.rlp"))?;
+        journal.sync_all()?;
+        File::open(&dir)?.sync_all()?;
+        File::open(dir.parent().context("journal parent")?)?.sync_all()?;
         Ok(Self {
             primary,
-            dir,
+            journal: Mutex::new(Some(journal)),
             replay,
             heads: Mutex::new([(GENESIS_BLOCK_ID, (0, GENESIS_BLOCK_ID))].into()),
             offers: Mutex::default(),
@@ -69,15 +74,6 @@ impl Replica {
     }
     pub fn offer(&self, parent: Head, batch: Arc<Batch>) {
         self.offers.lock().unwrap().insert(parent, batch);
-    }
-    fn write(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.dir.join(name);
-        let tmp = path.with_extension("partial");
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(tmp, path)?;
-        File::open(&self.dir)?.sync_all()
     }
     fn admit(&self, tip: &Tip, body: &Body, round: Round, tc: Option<&TC>) -> Result<()> {
         let id = tip.block_header.get_id();
@@ -103,21 +99,47 @@ impl Replica {
                 }
                 None => head,
             };
-            let key = hex::encode(id.0.0);
-            self.write(&format!("{key}.body"), &alloy_rlp::encode(body))?;
-            self.write(&format!("{key}.tip"), &alloy_rlp::encode(tip))?;
+            self.record_vote(id, round, tc, Some((tip, body)))?;
             heads.insert(id, next);
+            return Ok(());
         }
-        self.record_vote(id, round, tc)?;
-        Ok(())
+        self.record_vote(id, round, tc, None)
     }
-    fn record_vote(&self, id: BlockId, round: Round, tc: Option<&TC>) -> Result<()> {
-        let key = hex::encode(id.0.0);
-        // The native safety state serializes the decision. Preserve its view and justification.
-        if let Some(tc) = tc {
-            self.write(&format!("{key}-{}.tc", round.0), &alloy_rlp::encode(tc))?;
+    fn record_vote(
+        &self,
+        id: BlockId,
+        round: Round,
+        tc: Option<&TC>,
+        proposal: Option<(&Tip, &Body)>,
+    ) -> Result<()> {
+        #[derive(RlpEncodable)]
+        struct Entry {
+            id: BlockId,
+            round: Round,
+            tip: Bytes,
+            body: Bytes,
+            timeout: Bytes,
         }
-        self.write(&format!("{key}-{}.vote", round.0), &id.0.0)?;
+        let (tip, body) = proposal
+            .map(|(t, b)| (alloy_rlp::encode(t).into(), alloy_rlp::encode(b).into()))
+            .unwrap_or_default();
+        let entry = Entry {
+            id,
+            round,
+            tip,
+            body,
+            timeout: tc.map(|t| alloy_rlp::encode(t).into()).unwrap_or_default(),
+        };
+        let mut writer = self.journal.lock().unwrap();
+        let file = writer.as_mut().context("custody journal failed")?;
+        if let Err(e) = file
+            .write_all(&alloy_rlp::encode(entry))
+            .and_then(|()| file.sync_data())
+        {
+            // A partial append cannot be followed by another vote.
+            *writer = None;
+            return Err(e.into());
+        }
         Ok(())
     }
 }
@@ -143,6 +165,7 @@ impl CheckpointPolicy<SecpSignature, Sigs, EthExecutionProtocol> for Replica {
     }
     fn retained(&self, tip: &Tip, round: Round) -> bool {
         let id = tip.block_header.get_id();
-        self.heads.lock().unwrap().contains_key(&id) && self.record_vote(id, round, None).is_ok()
+        self.heads.lock().unwrap().contains_key(&id)
+            && self.record_vote(id, round, None, None).is_ok()
     }
 }

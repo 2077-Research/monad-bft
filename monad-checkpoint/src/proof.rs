@@ -2,7 +2,7 @@
 //! Whole primary proposals and native adjacent-QC proofs for a fixed committee.
 
 use alloy_rlp::{RlpDecodable, RlpEncodable};
-use anyhow::{Context, Result, ensure};
+use anyhow::{ensure, Context, Result};
 use monad_bls::{BlsKeyPair, BlsSignatureCollection};
 use monad_consensus::validation::{certificate_cache::CertificateCache, signing::verify_qc};
 use monad_consensus_types::{
