@@ -27,10 +27,11 @@ use monad_consensus::{
 };
 use monad_consensus_types::{
     block::{BlockPolicy, BlockRange, ConsensusBlockHeader, OptimisticPolicyCommit},
+    block_validator::CheckpointPolicy,
     no_endorsement::FreshProposalCertificate,
     payload::RoundSignature,
     quorum_certificate::{QuorumCertificate, TimestampAdjustment},
-    timeout::TimeoutCertificate,
+    timeout::{HighExtend, TimeoutCertificate},
 };
 use monad_crypto::certificate_signature::{
     CertificateSignaturePubKey, CertificateSignatureRecoverable,
@@ -133,6 +134,7 @@ where
         keypair: &ST::KeyPairType,
         cert_keypair: &SignatureCollectionKeyPairType<SCT>,
         version: u32,
+        checkpoints: Option<&dyn CheckpointPolicy<ST, SCT, EPT>>,
         cmd: PacemakerCommand<ST, SCT, EPT>,
     ) -> Vec<Self> {
         match cmd {
@@ -159,6 +161,13 @@ where
                 safe_to_vote,
                 last_round_certificate,
             ) => {
+                // Both timer expiry and peer timeouts can endorse the local tip.
+                if let (Some(policy), HighExtend::Tip(tip)) = (checkpoints, &high_extend) {
+                    if !policy.retained(tip, timeout.round) {
+                        tracing::warn!(round = ?timeout.round, "withholding timeout until its tip is retained");
+                        return Vec::new();
+                    }
+                }
                 vec![ConsensusCommand::Publish {
                     // TODO should this be sent to epoch of next round?
                     target: RouterTarget::Broadcast(timeout.epoch),

@@ -4908,6 +4908,7 @@ name = "monad-consensus-state"
 version = "0.1.0"
 dependencies = [
  "alloy-consensus",
+ "bytes",
  "itertools 0.13.0",
  "monad-blocktree",
  "monad-chain-config",

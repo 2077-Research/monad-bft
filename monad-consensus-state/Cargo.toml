@@ -23,6 +23,7 @@ itertools = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+bytes.workspace = true
 monad-eth-block-policy = { workspace = true }
 monad-eth-block-validator = { workspace = true }
 monad-multi-sig = { workspace = true }
