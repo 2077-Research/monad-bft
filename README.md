@@ -13,7 +13,7 @@ Collision checkpoints native Monad blocks. WAN validators receive the original p
 
 - [Reproduction instructions and demo profiles](benchmarks/handover/README.md#reproduce)
 - [Results and measurement conditions](benchmarks/handover/results/README.md)
-- [Standalone MonadBFT proof branch](../../tree/collision)
+- [Standalone MonadBFT proof branch](https://github.com/2077-Research/monad-bft/tree/collision-handover)
 
 ## Performance comparisons
 
