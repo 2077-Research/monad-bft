@@ -66,7 +66,7 @@ def bundle(args):
         raise ValueError(f"rebuild the Collision validator at checkout revision {head}")
 
     scripts = ["client.py", "cluster.py", "devnet.py", "loopback.py",
-               "loopback.toml", "stream_smoke.py"]
+               "loopback.toml", "stream_smoke.py", "sweep.py"]
     if REFERENCE:
         output = subprocess.check_output(
             command(out / "collision", engine, "--reference-sends"), text=True,

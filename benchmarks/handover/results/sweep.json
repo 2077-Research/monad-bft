@@ -1,0 +1,501 @@
+{
+  "profile": "Automatic warm loopback failover using standalone MonadBFT",
+  "processor": "Intel Core i9-13900H",
+  "cpu_affinity": "0-7",
+  "validators_per_committee": 4,
+  "checkpoint_blocks": 4,
+  "injected_link_delay_ms": 0,
+  "consensus": {
+    "commit": "2ac6dad4e7f14fff59d22414a833ff433679a08b",
+    "tag": "",
+    "branch": "collision",
+    "modified": true
+  },
+  "execution_libraries": "a44586a18172de6055a7bdcb3df2745e71419433",
+  "sha256": {
+    "client.py": "9350e55770c929edec33e4a82796851d9158765af7042e6674c96d8c36f624f9",
+    "cluster.py": "8471150f495e391a705c02815b5b31d49b67e5622150dca5a4bd571a259f0ecc",
+    "collision/monadbft": "7b25cc125a9b924a17b316632383c1f00068803095a903f7f0b4168006d0cea4",
+    "loopback.py": "2d428cb96ae5423c5972647220abc5666f452f36c94dd7bc68da815494a76d0a",
+    "observer": "4bc88c8c86fd5ec8aab4000a5fbc8c61eff1b6f79056ec52cb4a2ef9674458bf"
+  },
+  "attempts": [
+    {
+      "trial": 1,
+      "stall_ms": 12000,
+      "outcome": "pass",
+      "hard_parent": "bf8e7879b522422b44ea3f98a46f5781b433300f42f9d169d8047d36d83d9df4",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 25,
+      "timing": {
+        "stall_ms": 12000,
+        "cut_monotonic_ns": 34893629129904,
+        "verified_takeover_monotonic_ns": 34905783765956,
+        "first_verified_recovery_monotonic_ns": 34905839234562,
+        "cut_to_verified_takeover_ms": 12154.636052,
+        "cut_to_first_verified_recovery_ms": 12210.104658
+      }
+    },
+    {
+      "trial": 1,
+      "stall_ms": 8000,
+      "outcome": "pass",
+      "hard_parent": "343a6bb4f96091c9fc9060c0778142ea1032f7e9e2cd334f90f1fb98f4e3f79a",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 8000,
+        "cut_monotonic_ns": 34922043167682,
+        "verified_takeover_monotonic_ns": 34930176843055,
+        "first_verified_recovery_monotonic_ns": 34930236354515,
+        "cut_to_verified_takeover_ms": 8133.675373,
+        "cut_to_first_verified_recovery_ms": 8193.186833
+      }
+    },
+    {
+      "trial": 1,
+      "stall_ms": 4000,
+      "outcome": "pass",
+      "hard_parent": "06cdb9d12ad5522b70df493d08d3b4d3309c97a8a8595c4a8c92e433584883d7",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 21,
+      "timing": {
+        "stall_ms": 4000,
+        "cut_monotonic_ns": 34946413533827,
+        "verified_takeover_monotonic_ns": 34950547989145,
+        "first_verified_recovery_monotonic_ns": 34950602160052,
+        "cut_to_verified_takeover_ms": 4134.455318,
+        "cut_to_first_verified_recovery_ms": 4188.626225
+      }
+    },
+    {
+      "trial": 1,
+      "stall_ms": 2000,
+      "outcome": "pass",
+      "hard_parent": "b699568e8c92d7c541b1f90a35f47263aa3fb93586c608a7587d1b67923f1816",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 2000,
+        "cut_monotonic_ns": 34966802906311,
+        "verified_takeover_monotonic_ns": 34968887948175,
+        "first_verified_recovery_monotonic_ns": 34968942204600,
+        "cut_to_verified_takeover_ms": 2085.041864,
+        "cut_to_first_verified_recovery_ms": 2139.298289
+      }
+    },
+    {
+      "trial": 1,
+      "stall_ms": 1000,
+      "outcome": "pass",
+      "hard_parent": "6e0c77c7910a93ccc0411b69e1bccc5077c4cba67b905602f94693e0c28a5cd1",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 1000,
+        "cut_monotonic_ns": 34985086701223,
+        "verified_takeover_monotonic_ns": 34986224470992,
+        "first_verified_recovery_monotonic_ns": 34986281410862,
+        "cut_to_verified_takeover_ms": 1137.769769,
+        "cut_to_first_verified_recovery_ms": 1194.709639
+      }
+    },
+    {
+      "trial": 2,
+      "stall_ms": 12000,
+      "outcome": "pass",
+      "hard_parent": "e03ae074f99f9472fb7bade5f14234ecc6798448156badd0f6d4fe5b8d08d333",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 12000,
+        "cut_monotonic_ns": 35002930625721,
+        "verified_takeover_monotonic_ns": 35015140617353,
+        "first_verified_recovery_monotonic_ns": 35015198777543,
+        "cut_to_verified_takeover_ms": 12209.991632,
+        "cut_to_first_verified_recovery_ms": 12268.151822
+      }
+    },
+    {
+      "trial": 2,
+      "stall_ms": 8000,
+      "outcome": "pass",
+      "hard_parent": "d59945697881984b9cd67d1ed558879ecebcc054b2a20cd16b544c5dbaf6c8fe",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 21,
+      "timing": {
+        "stall_ms": 8000,
+        "cut_monotonic_ns": 35032026471968,
+        "verified_takeover_monotonic_ns": 35040199240390,
+        "first_verified_recovery_monotonic_ns": 35040263471699,
+        "cut_to_verified_takeover_ms": 8172.768422,
+        "cut_to_first_verified_recovery_ms": 8236.999731
+      }
+    },
+    {
+      "trial": 2,
+      "stall_ms": 4000,
+      "outcome": "pass",
+      "hard_parent": "33f65aa804ddf2268e6f3430315ffe59c02220c975147190512ee94fe1c68ccc",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 13,
+      "timing": {
+        "stall_ms": 4000,
+        "cut_monotonic_ns": 35057090688973,
+        "verified_takeover_monotonic_ns": 35061214476394,
+        "first_verified_recovery_monotonic_ns": 35061275828582,
+        "cut_to_verified_takeover_ms": 4123.787421,
+        "cut_to_first_verified_recovery_ms": 4185.139609
+      }
+    },
+    {
+      "trial": 2,
+      "stall_ms": 2000,
+      "outcome": "pass",
+      "hard_parent": "58da378ffbb84fbf985c85e77f04a866397a40636f45c11041dacfc570a73930",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 33,
+      "timing": {
+        "stall_ms": 2000,
+        "cut_monotonic_ns": 35078064337161,
+        "verified_takeover_monotonic_ns": 35080308629635,
+        "first_verified_recovery_monotonic_ns": 35080359881055,
+        "cut_to_verified_takeover_ms": 2244.292474,
+        "cut_to_first_verified_recovery_ms": 2295.543894
+      }
+    },
+    {
+      "trial": 2,
+      "stall_ms": 1000,
+      "outcome": "pass",
+      "hard_parent": "934b691e78e2d9ea8be925a4e31a0d4a3bd1041d4acd1266926e301564f85fd3",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 33,
+      "timing": {
+        "stall_ms": 1000,
+        "cut_monotonic_ns": 35097026511141,
+        "verified_takeover_monotonic_ns": 35098188482639,
+        "first_verified_recovery_monotonic_ns": 35098243636366,
+        "cut_to_verified_takeover_ms": 1161.971498,
+        "cut_to_first_verified_recovery_ms": 1217.125225
+      }
+    },
+    {
+      "trial": 3,
+      "stall_ms": 12000,
+      "outcome": "pass",
+      "hard_parent": "7ecab97fee379991105f4dd8762302a1f63c324c1aa387888d144bbd527fe60a",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 12000,
+        "cut_monotonic_ns": 35114976495629,
+        "verified_takeover_monotonic_ns": 35127122831635,
+        "first_verified_recovery_monotonic_ns": 35127176294895,
+        "cut_to_verified_takeover_ms": 12146.336006,
+        "cut_to_first_verified_recovery_ms": 12199.799266
+      }
+    },
+    {
+      "trial": 3,
+      "stall_ms": 8000,
+      "outcome": "pass",
+      "hard_parent": "81ad06e1a90b80b37d18ae92af5ff8fc2c2b7afa6c073039b30db326da873c25",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 33,
+      "timing": {
+        "stall_ms": 8000,
+        "cut_monotonic_ns": 35143797445358,
+        "verified_takeover_monotonic_ns": 35152018938580,
+        "first_verified_recovery_monotonic_ns": 35152071997768,
+        "cut_to_verified_takeover_ms": 8221.493222,
+        "cut_to_first_verified_recovery_ms": 8274.55241
+      }
+    },
+    {
+      "trial": 3,
+      "stall_ms": 4000,
+      "outcome": "pass",
+      "hard_parent": "cae1f05d9655543693ace8915945839f94e1e84c185fa8228d577f1ecd119650",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 33,
+      "timing": {
+        "stall_ms": 4000,
+        "cut_monotonic_ns": 35168592196359,
+        "verified_takeover_monotonic_ns": 35173113437412,
+        "first_verified_recovery_monotonic_ns": 35173168684250,
+        "cut_to_verified_takeover_ms": 4521.241053,
+        "cut_to_first_verified_recovery_ms": 4576.487891
+      }
+    },
+    {
+      "trial": 3,
+      "stall_ms": 2000,
+      "outcome": "pass",
+      "hard_parent": "a8a3fc928e4bfd3c8e3e87d524b0699df0aa2e45c9b19a47082be326a7d477c9",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 21,
+      "timing": {
+        "stall_ms": 2000,
+        "cut_monotonic_ns": 35189252159346,
+        "verified_takeover_monotonic_ns": 35191414365215,
+        "first_verified_recovery_monotonic_ns": 35191463489163,
+        "cut_to_verified_takeover_ms": 2162.205869,
+        "cut_to_first_verified_recovery_ms": 2211.329817
+      }
+    },
+    {
+      "trial": 3,
+      "stall_ms": 1000,
+      "outcome": "pass",
+      "hard_parent": "de2f9cb1eeff67a82dda90f60adc2cac3c9b2a0f4da36e08be65a08900016396",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 13,
+      "timing": {
+        "stall_ms": 1000,
+        "cut_monotonic_ns": 35207462184094,
+        "verified_takeover_monotonic_ns": 35208600166877,
+        "first_verified_recovery_monotonic_ns": 35208656062630,
+        "cut_to_verified_takeover_ms": 1137.982783,
+        "cut_to_first_verified_recovery_ms": 1193.878536
+      }
+    },
+    {
+      "trial": 4,
+      "stall_ms": 12000,
+      "outcome": "pass",
+      "hard_parent": "6b414196e221b8847d4bf8bb311bf37cace0db1d2c2a9db01b0033e4b4f42c47",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 41,
+      "timing": {
+        "stall_ms": 12000,
+        "cut_monotonic_ns": 35225108459735,
+        "verified_takeover_monotonic_ns": 35237410985264,
+        "first_verified_recovery_monotonic_ns": 35237465288123,
+        "cut_to_verified_takeover_ms": 12302.525529,
+        "cut_to_first_verified_recovery_ms": 12356.828388
+      }
+    },
+    {
+      "trial": 4,
+      "stall_ms": 8000,
+      "outcome": "pass",
+      "hard_parent": "9dbe42cc82af75cc79aef43f5092b0009850186c23e2503b34f75bd29c555940",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 21,
+      "timing": {
+        "stall_ms": 8000,
+        "cut_monotonic_ns": 35253723685909,
+        "verified_takeover_monotonic_ns": 35261862174732,
+        "first_verified_recovery_monotonic_ns": 35261923388288,
+        "cut_to_verified_takeover_ms": 8138.488823,
+        "cut_to_first_verified_recovery_ms": 8199.702379
+      }
+    },
+    {
+      "trial": 4,
+      "stall_ms": 4000,
+      "outcome": "pass",
+      "hard_parent": "85619f943cabc5070360cdce0f1cfefd27016f341c420bc7ab9ac11cf7d65006",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 4000,
+        "cut_monotonic_ns": 35278631814286,
+        "verified_takeover_monotonic_ns": 35282767544351,
+        "first_verified_recovery_monotonic_ns": 35282827993623,
+        "cut_to_verified_takeover_ms": 4135.730065,
+        "cut_to_first_verified_recovery_ms": 4196.179337
+      }
+    },
+    {
+      "trial": 4,
+      "stall_ms": 2000,
+      "outcome": "pass",
+      "hard_parent": "788b00d470cd0efe4e89acf23d07ec601a5139c7366b98fca2ddd5836d0ebf28",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 25,
+      "timing": {
+        "stall_ms": 2000,
+        "cut_monotonic_ns": 35299504480540,
+        "verified_takeover_monotonic_ns": 35301615947200,
+        "first_verified_recovery_monotonic_ns": 35301670444728,
+        "cut_to_verified_takeover_ms": 2111.46666,
+        "cut_to_first_verified_recovery_ms": 2165.964188
+      }
+    },
+    {
+      "trial": 4,
+      "stall_ms": 1000,
+      "outcome": "pass",
+      "hard_parent": "41bf3d344598c0be16ecf4488f17a58e06d75cec11575e8346b240b5356fad51",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 29,
+      "timing": {
+        "stall_ms": 1000,
+        "cut_monotonic_ns": 35317877420483,
+        "verified_takeover_monotonic_ns": 35319069758141,
+        "first_verified_recovery_monotonic_ns": 35319129452708,
+        "cut_to_verified_takeover_ms": 1192.337658,
+        "cut_to_first_verified_recovery_ms": 1252.032225
+      }
+    },
+    {
+      "trial": 5,
+      "stall_ms": 12000,
+      "outcome": "pass",
+      "hard_parent": "60ddf7d6fb635a80cfb9e3f2d45ae01d7d5d20ad6b6329e19ffaea3f44d3ab83",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 25,
+      "timing": {
+        "stall_ms": 12000,
+        "cut_monotonic_ns": 35335709197347,
+        "verified_takeover_monotonic_ns": 35347840612510,
+        "first_verified_recovery_monotonic_ns": 35347908694534,
+        "cut_to_verified_takeover_ms": 12131.415163,
+        "cut_to_first_verified_recovery_ms": 12199.497187
+      }
+    },
+    {
+      "trial": 5,
+      "stall_ms": 8000,
+      "outcome": "pass",
+      "hard_parent": "09a8493d96dac58bdbf888e09949c5378ccb146e02cc5221d0c759c75aeb4ed2",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 17,
+      "timing": {
+        "stall_ms": 8000,
+        "cut_monotonic_ns": 35364247228546,
+        "verified_takeover_monotonic_ns": 35372441228316,
+        "first_verified_recovery_monotonic_ns": 35372497077581,
+        "cut_to_verified_takeover_ms": 8193.99977,
+        "cut_to_first_verified_recovery_ms": 8249.849035
+      }
+    },
+    {
+      "trial": 5,
+      "stall_ms": 4000,
+      "outcome": "pass",
+      "hard_parent": "c0a487ba6ff464f69d610d69c82939bca0e35bdbeae69b9b3b4d7661dd223001",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 9,
+      "timing": {
+        "stall_ms": 4000,
+        "cut_monotonic_ns": 35389493524894,
+        "verified_takeover_monotonic_ns": 35393623392917,
+        "first_verified_recovery_monotonic_ns": 35393682338225,
+        "cut_to_verified_takeover_ms": 4129.868023,
+        "cut_to_first_verified_recovery_ms": 4188.813331
+      }
+    },
+    {
+      "trial": 5,
+      "stall_ms": 2000,
+      "outcome": "pass",
+      "hard_parent": "f799516f557e139465bbf88e0dd0403f36af503cf3d700fbab1c0a4a6ee824ce",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 13,
+      "timing": {
+        "stall_ms": 2000,
+        "cut_monotonic_ns": 35410413853030,
+        "verified_takeover_monotonic_ns": 35412587262304,
+        "first_verified_recovery_monotonic_ns": 35412643917318,
+        "cut_to_verified_takeover_ms": 2173.409274,
+        "cut_to_first_verified_recovery_ms": 2230.064288
+      }
+    },
+    {
+      "trial": 5,
+      "stall_ms": 1000,
+      "outcome": "pass",
+      "hard_parent": "8c22e042ea8efc241a4f81528ffe3efdf69adcb4bd0e76d4aa840217f78d088d",
+      "recovery_transaction_hash": "0x9b94ff4b80d452030a4eca3e7b910149498e464ea467fc8885e9234f4ceb5985",
+      "recovery_application_height": 33,
+      "timing": {
+        "stall_ms": 1000,
+        "cut_monotonic_ns": 35428991750591,
+        "verified_takeover_monotonic_ns": 35430166905120,
+        "first_verified_recovery_monotonic_ns": 35430221907880,
+        "cut_to_verified_takeover_ms": 1175.154529,
+        "cut_to_first_verified_recovery_ms": 1230.157289
+      }
+    }
+  ],
+  "summary": [
+    {
+      "stall_ms": 12000,
+      "passed": 5,
+      "attempted": 5,
+      "cut_to_verified_takeover_ms": {
+        "median": 12154.636052,
+        "min": 12131.415163,
+        "max": 12302.525529
+      },
+      "cut_to_first_verified_recovery_ms": {
+        "median": 12210.104658,
+        "min": 12199.497187,
+        "max": 12356.828388
+      }
+    },
+    {
+      "stall_ms": 8000,
+      "passed": 5,
+      "attempted": 5,
+      "cut_to_verified_takeover_ms": {
+        "median": 8172.768422,
+        "min": 8133.675373,
+        "max": 8221.493222
+      },
+      "cut_to_first_verified_recovery_ms": {
+        "median": 8236.999731,
+        "min": 8193.186833,
+        "max": 8274.55241
+      }
+    },
+    {
+      "stall_ms": 4000,
+      "passed": 5,
+      "attempted": 5,
+      "cut_to_verified_takeover_ms": {
+        "median": 4134.455318,
+        "min": 4123.787421,
+        "max": 4521.241053
+      },
+      "cut_to_first_verified_recovery_ms": {
+        "median": 4188.813331,
+        "min": 4185.139609,
+        "max": 4576.487891
+      }
+    },
+    {
+      "stall_ms": 2000,
+      "passed": 5,
+      "attempted": 5,
+      "cut_to_verified_takeover_ms": {
+        "median": 2162.205869,
+        "min": 2085.041864,
+        "max": 2244.292474
+      },
+      "cut_to_first_verified_recovery_ms": {
+        "median": 2211.329817,
+        "min": 2139.298289,
+        "max": 2295.543894
+      }
+    },
+    {
+      "stall_ms": 1000,
+      "passed": 5,
+      "attempted": 5,
+      "cut_to_verified_takeover_ms": {
+        "median": 1161.971498,
+        "min": 1137.769769,
+        "max": 1192.337658
+      },
+      "cut_to_first_verified_recovery_ms": {
+        "median": 1217.125225,
+        "min": 1193.878536,
+        "max": 1252.032225
+      }
+    }
+  ]
+}

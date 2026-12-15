@@ -37,6 +37,14 @@ python3 "$work/package/loopback.py" "$work/cut" --reference --batch 4 --cut
 
 Run the cases serially because they use fixed loopback ports. Each case creates fresh rosters and ledgers. The package manifest records the source revisions and binary SHA-256 digests.
 
+Run five cutoffs at each stall window to reproduce the timing summary.
+
+```sh
+taskset -c 0-7 python3 "$work/package/sweep.py" "$work/sweep" --reference
+```
+
+The sweep cycles through 12, 8, 4, 2 and 1 s, retains each attempt and writes `sweep.json` with the median and range of successful runs.
+
 ## Demo profiles and client receipts
 
 The repair profile holds back the second original at one voter. It requires that voter to decline the checkpoint, recover the original and sign only after custody. The cut profile stops the whole LAN and submits a fresh input after the client verifies WAN authority. It uses a twelve-second automatic stall timer. You can set another window with `--stall-ms`. The timer runs from startup, so a takeover before the driver cuts the LAN is a failed cutoff trial.
