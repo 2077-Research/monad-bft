@@ -4,6 +4,8 @@
 
 **25 of 25 loopback cutoffs produced a client-verified fresh WAN input.** With a one-second stall window, the median was **1.162 s** to verified takeover and **1.217 s** to verified order of the first recovery input.
 
+![Median time and full trial ranges for verified WAN takeover and first verified recovery order across five stall windows.](handover.png)
+
 | Stall window | Trials passed | Verified takeover, median (range) | First verified recovery order, median (range) |
 | ---: | ---: | ---: | ---: |
 | 1 s | 5/5 | 1.162 s (1.138 s–1.192 s) | 1.217 s (1.194 s–1.252 s) |
