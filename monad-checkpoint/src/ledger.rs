@@ -10,18 +10,24 @@ use crate::{Batch, Block, Head, Header, Sigs};
 pub type Ledger = FileBlockPersist<SecpSignature, Sigs, EthExecutionProtocol>;
 
 pub fn committed(store: &Ledger, head: Head, tip: &Header) -> Result<Option<Batch>> {
-    if tip.seq_num.0 <= head.0 + 2 {
-        return Ok(None);
-    }
-    let child = store.read_bft_header(&tip.qc.get_block_id())?;
-    ensure!(
-        child.get_id() == tip.qc.get_block_id(),
-        "broken child commitment"
-    );
-    let Some(tail) = tip.qc.get_committable_id(&child) else {
-        return Ok(None);
+    let mut height = tip.seq_num.0;
+    let mut child_qc = tip.qc.clone();
+    // A round gap can leave the newest commit proof several proposals behind the tip.
+    let (child, mut cursor) = loop {
+        if height.saturating_sub(head.0) <= 2 {
+            return Ok(None);
+        }
+        let child = store.read_bft_header(&child_qc.get_block_id())?;
+        ensure!(
+            child.get_id() == child_qc.get_block_id() && child.seq_num.0 == height - 1,
+            "broken child commitment"
+        );
+        if let Some(tail) = child_qc.get_committable_id(&child) {
+            break (child, tail);
+        }
+        height = child.seq_num.0;
+        child_qc = child.qc;
     };
-    let mut cursor = tail;
     let mut blocks = Vec::new();
     while cursor != head.1 {
         let header = store.read_bft_header(&cursor)?;
@@ -41,7 +47,7 @@ pub fn committed(store: &Ledger, head: Head, tip: &Header) -> Result<Option<Batc
         count: blocks.len() as u64,
         blocks,
         child,
-        child_qc: tip.qc.clone(),
+        child_qc,
     }))
 }
 

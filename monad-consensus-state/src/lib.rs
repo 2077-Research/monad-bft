@@ -444,15 +444,6 @@ where
             next_leader = ?lookup_leader(timeout_round + Round(1)),
             "local timeout"
         );
-        if let (Some(policy), Some(tip)) = (
-            self.block_validator.checkpoints(),
-            self.consensus.safety.maybe_high_tip(),
-        ) {
-            if !policy.retained(tip, timeout_round) {
-                warn!("refusing to endorse a timeout tip without its retained checkpoint");
-                return cmds;
-            }
-        }
         cmds.extend(
             self.consensus
                 .pacemaker
@@ -463,6 +454,7 @@ where
                         self.keypair,
                         self.cert_keypair,
                         self.version,
+                        self.block_validator.checkpoints(),
                         cmd,
                     )
                 }),
@@ -866,6 +858,7 @@ where
                 self.keypair,
                 self.cert_keypair,
                 self.version,
+                self.block_validator.checkpoints(),
                 cmd,
             )
         }));
@@ -1356,6 +1349,7 @@ where
                         self.keypair,
                         self.cert_keypair,
                         self.version,
+                        self.block_validator.checkpoints(),
                         cmd,
                     )
                 }),
@@ -1409,6 +1403,7 @@ where
                         self.keypair,
                         self.cert_keypair,
                         self.version,
+                        self.block_validator.checkpoints(),
                         cmd,
                     )
                 }),
@@ -6019,6 +6014,95 @@ mod test {
 
             assert_eq!(future_other_leaders, expected_future_other_leaders);
         }
+    }
+
+    #[test]
+    fn peer_timeout_requires_retention_and_retries_on_timer() {
+        use monad_consensus_types::{
+            block_validator::CheckpointPolicy,
+            timeout::{HighExtendVote, TimeoutCertificate},
+        };
+        use std::sync::{Arc, Mutex};
+        type Tip = ConsensusTip<SignatureType, SignatureCollectionType, EthExecutionProtocol>;
+        type Block =
+            ConsensusFullBlock<SignatureType, SignatureCollectionType, EthExecutionProtocol>;
+        type Body = ConsensusBlockBody<EthExecutionProtocol>;
+        type Tc = TimeoutCertificate<SignatureType, SignatureCollectionType, EthExecutionProtocol>;
+
+        #[derive(Default)]
+        struct Journal(Mutex<Vec<(BlockId, Round)>>);
+        impl CheckpointPolicy<SignatureType, SignatureCollectionType, EthExecutionProtocol> for Journal {
+            fn retained(&self, tip: &Tip, round: Round) -> bool {
+                let mut attempts = self.0.lock().unwrap();
+                attempts.push((tip.block_header.get_id(), round));
+                attempts.len() > 1
+            }
+
+            fn propose(
+                &self,
+                _: &ConsensusBlockHeader<SignatureType, SignatureCollectionType, EthExecutionProtocol>,
+                _: &Body,
+            ) -> bytes::Bytes {
+                unreachable!()
+            }
+            fn permits_transactions(&self, _: BlockId, _: &Body) -> bool {
+                unreachable!()
+            }
+            fn finalized(&self, _: BlockId, _: u64) {
+                unreachable!()
+            }
+            fn has_predecessor(&self, _: BlockId) -> bool {
+                unreachable!()
+            }
+            fn retain_predecessor(&self, _: &Block) -> bool {
+                unreachable!()
+            }
+            fn protect(&self, _: &Tip, _: &Body, _: Round, _: Option<&Tc>) -> bool {
+                unreachable!()
+            }
+        }
+
+        let delay = SeqNum::MAX;
+        let (mut env, mut nodes) = setup::<
+            SignatureType,
+            SignatureCollectionType,
+            BlockPolicyType,
+            ExecutionStateReadType,
+            BlockValidatorType,
+            _,
+            _,
+        >(
+            4,
+            ValidatorSetFactory::default(),
+            SimpleRoundRobin::default(),
+            || EthBlockPolicy::new(GENESIS_SEQ_NUM, delay.0),
+            || InMemoryStateInner::genesis(delay),
+            EthBlockValidator::default,
+            delay,
+        );
+        let mut target = nodes.pop().unwrap();
+        let (_, _, proposal) = env.next_proposal(Vec::new()).destructure();
+        let tip = proposal.tip;
+        let round = target.consensus_state.get_current_round();
+        let id = tip.block_header.get_id();
+        target.consensus_state.safety.vote(round, None, tip);
+        let journal = Arc::new(Journal::default());
+        target.block_validator = EthBlockValidator::with_checkpoints(journal.clone());
+
+        for peer in &mut nodes[..2] {
+            let timeout =
+                extract_timeout_msgs(peer.wrapped_state().handle_timeout_expiry(round)).remove(0);
+            let cmds = target.handle_timeout_message(peer.nodeid, timeout);
+            assert!(extract_timeout_msgs(cmds).is_empty());
+        }
+        assert_eq!(*journal.0.lock().unwrap(), [(id, round)]);
+        let mut retried = extract_timeout_msgs(target.wrapped_state().handle_timeout_expiry(round));
+        assert_eq!(retried.len(), 1);
+        let timeout = retried.pop().unwrap();
+        assert!(
+            matches!(&timeout.as_ref().high_extend, HighExtendVote::Tip(tip, Some(_)) if tip.block_header.get_id() == id)
+        );
+        assert_eq!(*journal.0.lock().unwrap(), [(id, round); 2]);
     }
 
     #[test]

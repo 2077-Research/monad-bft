@@ -5,7 +5,7 @@ use alloy_consensus::transaction::SignerRecoverable;
 use alloy_eips::eip2718::{Decodable2718, Encodable2718};
 use alloy_primitives::B256;
 use anyhow::Context;
-use monad_chain_config::{revision::ChainParams, MockChainConfig};
+use monad_chain_config::{revision::ChainParams, ChainConfig, MockChainConfig};
 use monad_consensus_types::block::OptimisticCommit;
 use monad_execution_state_read::{AccountState, InMemoryBlockState, InMemoryStateInner};
 use monad_executor_glue::{Command, LedgerCommand};
@@ -165,13 +165,17 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
     } else {
         EthBlockValidator::default()
     };
+    let chain_config = MockChainConfig::new(&PARAMS);
     let mut executor = ParentExecutor {
         metrics: Default::default(),
         router,
         timer: TokioTimer::default(),
         ledger: monad_eth_ledger::MockEthLedger::new(memory.clone()),
         config_file: MockConfigFile::default(),
-        val_set: MockValSetUpdaterNop::new(validators[0].validators.clone(), SeqNum(2000)),
+        val_set: MockValSetUpdaterNop::new(
+            validators[0].validators.clone(),
+            chain_config.get_epoch_length(),
+        ),
         timestamp: TokioTimestamp::new(Duration::from_millis(5), 100, 10001),
         txpool: MockTxPoolExecutor::new(policy(), memory.clone()).with_chain_params(&PARAMS),
         control_panel: ControlPanelIpcReceiver::new(
@@ -203,7 +207,7 @@ pub async fn run(node: NodeState) -> anyhow::Result<()> {
             statesync_to_live_threshold: SeqNum(100),
             live_to_statesync_threshold: SeqNum(150),
             start_execution_threshold: SeqNum(50),
-            chain_config: MockChainConfig::new(&PARAMS),
+            chain_config,
             timestamp_latency_estimate_ns: 10_000_000,
             _phantom: PhantomData,
         },

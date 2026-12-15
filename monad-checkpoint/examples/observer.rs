@@ -11,7 +11,9 @@ use std::{
 use anyhow::{ensure, Context, Result};
 use monad_block_persist::BlockPersist;
 use monad_checkpoint::ledger::{committed, Ledger};
-use monad_checkpoint::{Batch, Block, Record, Roster, Sigs};
+use monad_checkpoint::{
+    recovery_header, Batch, Block, Record, ReferenceReplay, Replay, Roster, Sigs,
+};
 use monad_consensus_types::validator_data::ValidatorsConfig;
 use monad_types::GENESIS_BLOCK_ID;
 
@@ -71,6 +73,17 @@ fn main() -> Result<()> {
     if once {
         a.pop();
     }
+    observe(
+        &a,
+        once,
+        std::env::var_os("COLLISION_CONTROL")
+            .as_deref()
+            .map(Path::new),
+        io::stdout().lock(),
+    )
+}
+
+fn observe(a: &[String], once: bool, control: Option<&Path>, output: impl Write) -> Result<()> {
     ensure!(
         a.len() == 6,
         "mode ledger roster primary-roster batch-size offers-dir"
@@ -99,13 +112,13 @@ fn main() -> Result<()> {
     ensure!(matches!(mode.as_str(), "native" | "primary" | "hard") && (mode == "native" || k > 0));
     let mut head = (0, GENESIS_BLOCK_ID);
     let mut applied = head;
-    let committee = std::env::var_os("COLLISION_CONTROL")
-        .map(|p| monad_checkpoint::control::Committee::open(Path::new(&p)))
+    let committee = control
+        .map(monad_checkpoint::control::Committee::open)
         .transpose()?;
     let mut recovery = false;
     let mut pending = VecDeque::<Block>::new();
     let mut previous = GENESIS_BLOCK_ID;
-    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut out = io::BufWriter::new(output);
     loop {
         let got = if let Some(peer) = next_peer.next() {
             monad_checkpoint::network::fetch_proof(peer, head)
@@ -203,9 +216,12 @@ fn main() -> Result<()> {
                             let input = nested.as_ref().map(|x| &x.body);
                             let body = input.unwrap_or_else(|| outer.body());
                             ensure!(!body.execution_body.transactions.is_empty());
-                            applied =
-                                monad_checkpoint::recovery_header(applied, outer.header(), input)?
-                                    .0;
+                            applied = match input {
+                                Some(body) => {
+                                    recovery_header(applied, outer.header(), Some(body))?.0
+                                }
+                                None => ReferenceReplay.successor(applied, outer.header(), body)?,
+                            };
                             writeln!(
                                 out,
                                 "BLOCK hard {} {} {}",
@@ -313,3 +329,7 @@ fn main() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "observer/tests.rs"]
+mod tests;
