@@ -1,0 +1,131 @@
+{
+  "profile": "Archived instrumented loopback with native C++ EVM replay",
+  "validators_per_committee": 4,
+  "cpu_affinity": "0-7",
+  "processor": "Intel Core i9-13900H",
+  "injected_link_delay_ms": 0,
+  "trials": [
+    {
+      "id": "full-monad-recovered",
+      "stall_ms": 12000,
+      "checkpoint_blocks": 4,
+      "offered_transfers_per_second": 120,
+      "binary_sha256": {
+        "monad-node": "bfbb4a897c8ce30ac09256646478f7792b95c49babbcd9b3b78137d4bf79a5cd",
+        "monad": "9af5902c69364e40a92e37d392c39900163778659630870a280677e75b19b170"
+      },
+      "events_ns_from_workload_start": {
+        "primary-cut": 10001020178,
+        "takeover-proof": 24407875420,
+        "successor-probe": 25019080942,
+        "successor-order": 25917624295,
+        "hard-successor": 26223308677
+      },
+      "exit_code": 0,
+      "result": {
+        "takeover_proof_s": 14.406855,
+        "first_order_s": 15.916604,
+        "first_successor_s": 16.222288,
+        "previous_height": 76,
+        "successor_height": 77,
+        "first_stall_s": 13.384295,
+        "stall_quorum_s": 13.39517,
+        "applied_takeover_s": 14.360741,
+        "observer_elapsed_s": [
+          12.020259,
+          12.017533,
+          12.022709
+        ],
+        "provisional_at_cut": 1113,
+        "pending_at_cut": 136,
+        "provisional_outside_hard_history": 26
+      },
+      "consensus_revision": "4ea745d7cfa87262ebe8ae3ce027dfe810fdfbfd",
+      "execution_revision": "a44586a18172de6055a7bdcb3df2745e71419433"
+    },
+    {
+      "id": "full-monad-repeat",
+      "stall_ms": 8000,
+      "checkpoint_blocks": 3,
+      "offered_transfers_per_second": 160,
+      "binary_sha256": {
+        "monad-node": "bfbb4a897c8ce30ac09256646478f7792b95c49babbcd9b3b78137d4bf79a5cd",
+        "monad": "9af5902c69364e40a92e37d392c39900163778659630870a280677e75b19b170"
+      },
+      "events_ns_from_workload_start": {
+        "primary-cut": 9000161796,
+        "takeover-proof": 20736641605,
+        "successor-probe": 21091810364,
+        "successor-order": 21927094564,
+        "hard-successor": 22218452663
+      },
+      "exit_code": 0,
+      "result": {
+        "takeover_proof_s": 11.73648,
+        "first_order_s": 12.926933,
+        "first_successor_s": 13.218291,
+        "previous_height": 90,
+        "successor_height": 91,
+        "first_stall_s": 10.029822,
+        "stall_quorum_s": 10.034922,
+        "applied_takeover_s": 11.681791,
+        "observer_elapsed_s": [
+          8.019804,
+          8.021625,
+          8.017316
+        ],
+        "provisional_at_cut": 1333,
+        "pending_at_cut": 700,
+        "provisional_outside_hard_history": 36
+      },
+      "consensus_revision": "4ea745d7cfa87262ebe8ae3ce027dfe810fdfbfd",
+      "execution_revision": "a44586a18172de6055a7bdcb3df2745e71419433"
+    },
+    {
+      "id": "full-monad-1",
+      "stall_ms": 12000,
+      "checkpoint_blocks": 4,
+      "offered_transfers_per_second": 120,
+      "binary_sha256": {
+        "monad-node": "8c44b72e07eac7f5fcd0f0a0eea05efddce927197b5a63b599c8b57f68d831c9",
+        "monad": "9af5902c69364e40a92e37d392c39900163778659630870a280677e75b19b170"
+      },
+      "events_ns_from_workload_start": {
+        "primary-cut": 10000150631,
+        "takeover-proof": 23941348158,
+        "successor-probe": 23945692800,
+        "successor-order": 25595645035,
+        "hard-successor": 25600009402
+      },
+      "exit_code": 0,
+      "result": {
+        "takeover_proof_s": 13.941198,
+        "first_order_s": 15.595494,
+        "first_successor_s": 15.599859,
+        "previous_height": 52,
+        "successor_height": 53,
+        "provisional_at_cut": 1126,
+        "pending_at_cut": 226,
+        "provisional_outside_hard_history": 0
+      },
+      "execution_revision": "a44586a18172de6055a7bdcb3df2745e71419433"
+    },
+    {
+      "id": "full-monad-timers",
+      "stall_ms": 12000,
+      "checkpoint_blocks": 4,
+      "offered_transfers_per_second": 120,
+      "binary_sha256": {
+        "monad-node": "bfbb4a897c8ce30ac09256646478f7792b95c49babbcd9b3b78137d4bf79a5cd",
+        "monad": "9af5902c69364e40a92e37d392c39900163778659630870a280677e75b19b170"
+      },
+      "events_ns_from_workload_start": {
+        "takeover-proof": 0
+      },
+      "exit_code": 1,
+      "outcome": "WAN takeover at genesis before the scheduled LAN cut",
+      "consensus_revision": "4ea745d7cfa87262ebe8ae3ce027dfe810fdfbfd",
+      "execution_revision": "a44586a18172de6055a7bdcb3df2745e71419433"
+    }
+  ]
+}
