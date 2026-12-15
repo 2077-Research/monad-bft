@@ -22,7 +22,7 @@ Both intervals start at the whole-LAN cutoff. The sweep used four LAN validators
 
 - [Reproduction instructions and demo profiles](benchmarks/handover/README.md#reproduce)
 - [Results and measurement conditions](benchmarks/handover/results/README.md)
-- [Full Monad execution branch](https://github.com/2077-Research/monad-bft/tree/collision-full)
+- [Full Monad execution branch](https://github.com/2077-Research/monad-bft/tree/collision)
 
 ## Performance comparisons
 
