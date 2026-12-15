@@ -1,4 +1,4 @@
-# Collision on MonadBFT
+# Collision handover on MonadBFT
 
 ## LAN-to-WAN failover results
 
@@ -13,7 +13,7 @@ The standalone MonadBFT reference runs one validator per process with native Rap
 
 - [Reproduction instructions and demo profiles](benchmarks/handover/README.md#reproduce)
 - [Results and measurement conditions](benchmarks/handover/results/README.md)
-- [Full Monad execution branch](../../tree/collision-full)
+- [Full Monad execution branch](https://github.com/2077-Research/monad-bft/tree/collision-full)
 
 ## Performance comparisons
 
